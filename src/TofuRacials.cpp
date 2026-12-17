@@ -30,6 +30,7 @@
 #include "SpellInfo.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -256,6 +257,19 @@ void TofuRacials::DoSwap(Player* player, uint8 race, int32 goldCost)
     player->CastSpell(player, SPELL_VISUAL_LEVEL_UP, true);
     StoreChoice(player, race);
     EnforceRacials(player);
+}
+
+std::vector<uint32> TofuRacials::RacialsFor(uint8 race, uint8 classId)
+{
+    std::unordered_set<uint32> const spells = DesiredRacials(race, classId);
+    std::vector<uint32> sorted(spells.begin(), spells.end());
+    std::sort(sorted.begin(), sorted.end());
+    return sorted;
+}
+
+uint8 TofuRacials::CurrentRacialRace(Player const* player)
+{
+    return player ? EffectiveRace(player) : 0;
 }
 
 class TofuRacialsPlayerScript : public PlayerScript

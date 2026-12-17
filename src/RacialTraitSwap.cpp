@@ -40,18 +40,14 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "WorldSession.h"
 #include "TofuRacials.h"
+#include <algorithm>
+#include <string>
+#include <vector>
 
-#define LOCALE_RACESWAP_0 "Racial Trait Swap"
-#define LOCALE_RACESWAP_1 "인종 특성 교환"
-#define LOCALE_RACESWAP_2 "Échange de traits raciaux"
-#define LOCALE_RACESWAP_3 "Rassenmerkmalswechsel"
-#define LOCALE_RACESWAP_4 "種族特質交換"
-#define LOCALE_RACESWAP_5 "種族特質交換"
-#define LOCALE_RACESWAP_6 "Intercambio de rasgos raciales"
-#define LOCALE_RACESWAP_7 "Intercambio de rasgos raciales"
-#define LOCALE_RACESWAP_8 "Обмен расовыми особенностями"
 
 #define LOCALE_EXIT_0 "[EXIT]"
 #define LOCALE_EXIT_1 "[출구]"
@@ -317,47 +313,70 @@ public:
     }
 };
 
+namespace
+{
+    // The spell's name in the player's client language, else English, else its ID.
+    std::string RacialSpellName(uint32 spellId, LocaleConstant locale)
+    {
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId))
+        {
+            char const* name = info->SpellName[locale];
+            if (!name || !*name)
+                name = info->SpellName[LOCALE_enUS];
+            if (name && *name)
+                return name;
+        }
+
+        return "spell " + std::to_string(spellId);
+    }
+
+    // Adds one line per racial the character would gain or lose by swapping to this race, for its class; each line re-opens the race's page (pageAction). The sets are the ones TofuRacials enforces at login.
+    void AddSwapPreview(Player* player, uint8 race, uint32 pageAction)
+    {
+        uint8 const current = TofuRacials::CurrentRacialRace(player);
+        if (current == race)
+        {
+            AddGossipItemFor(player, GOSSIP_ICON_DOT, "You already have these racial traits.", GOSSIP_SENDER_MAIN, pageAction);
+            return;
+        }
+
+        std::vector<uint32> const now = TofuRacials::RacialsFor(current, player->getClass());
+        std::vector<uint32> const next = TofuRacials::RacialsFor(race, player->getClass());
+        LocaleConstant const locale = player->GetSession()->GetSessionDbcLocale();
+
+        // Variants of one racial share a name (only one fits the class, but keep each name once).
+        auto addLines = [&](std::vector<uint32> const& from, std::vector<uint32> const& other, char const* prefix)
+        {
+            std::vector<std::string> shown;
+            for (uint32 spellId : from)
+            {
+                if (std::find(other.begin(), other.end(), spellId) != other.end())
+                    continue;
+
+                std::string const name = RacialSpellName(spellId, locale);
+                if (std::find(shown.begin(), shown.end(), name) != shown.end())
+                    continue;
+
+                shown.push_back(name);
+                AddGossipItemFor(player, GOSSIP_ICON_DOT, std::string(prefix) + name, GOSSIP_SENDER_MAIN, pageAction);
+            }
+        };
+
+        addLines(next, now, "|cff006400Gain:|r ");
+        addLines(now, next, "|cff8b0000Lose:|r ");
+    }
+}
+
 class npc_race_trait_swap : public CreatureScript
 {
 public:
     npc_race_trait_swap() : CreatureScript("npc_race_trait_swap") { }
 
+    // The greeting page is the race list (action 11, also the target of every Back option).
     bool OnGossipHello(Player* player, Creature* creature) override
     {
-        char const* localizedEntry;
-        switch (player->GetSession()->GetSessionDbcLocale())
-        {
-            case LOCALE_koKR:
-                localizedEntry = LOCALE_RACESWAP_1;
-                break;
-            case LOCALE_frFR:
-                localizedEntry = LOCALE_RACESWAP_2;
-                break;
-            case LOCALE_deDE:
-                localizedEntry = LOCALE_RACESWAP_3;
-                break;
-            case LOCALE_zhCN:
-                localizedEntry = LOCALE_RACESWAP_4;
-                break;
-            case LOCALE_zhTW:
-                localizedEntry = LOCALE_RACESWAP_5;
-                break;
-            case LOCALE_esES:
-                localizedEntry = LOCALE_RACESWAP_6;
-                break;
-            case LOCALE_esMX:
-                localizedEntry = LOCALE_RACESWAP_7;
-                break;
-            case LOCALE_ruRU:
-                localizedEntry = LOCALE_RACESWAP_8;
-                break;
-            case LOCALE_enUS:
-            default:
-                localizedEntry = LOCALE_RACESWAP_0;
-        }
-        AddGossipItemFor(player, GOSSIP_ICON_TRAINER, localizedEntry, GOSSIP_SENDER_MAIN, 11);
-        SendGossipMenuFor(player, 98888, creature->GetGUID());
-        return true;
+        ClearGossipMenuFor(player);
+        return OnGossipSelect(player, creature, 0, 11);
     }
 
     bool OnGossipSelect(Player* player, Creature* creature, uint32 /*menuId*/, uint32 gossipListId) override
@@ -727,6 +746,7 @@ public:
                 break;
 
             case 1: // Blood Elf Selection
+                AddSwapPreview(player, RACE_BLOODELF, 1);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Pride of the Blood Elves", GOSSIP_SENDER_MAIN, 112);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -739,6 +759,7 @@ public:
                 break;
 
             case 2: // Draenei Selection
+                AddSwapPreview(player, RACE_DRAENEI, 2);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Light of the Draenei", GOSSIP_SENDER_MAIN, 212);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -751,6 +772,7 @@ public:
                 break;
 
             case 3: // Dwarves Selection
+                AddSwapPreview(player, RACE_DWARF, 3);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Iron Will of the Dwarves", GOSSIP_SENDER_MAIN, 31);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -763,6 +785,7 @@ public:
                 break;
 
             case 4: // Gnome Selection
+                AddSwapPreview(player, RACE_GNOME, 4);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Technological Might of the Gnomes", GOSSIP_SENDER_MAIN, 41);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -775,6 +798,7 @@ public:
                 break;
 
             case 5: // Human Selection
+                AddSwapPreview(player, RACE_HUMAN, 5);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Human Spirit", GOSSIP_SENDER_MAIN, 51);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -787,6 +811,7 @@ public:
                 break;
 
             case 6: // Night Elf Selection
+                AddSwapPreview(player, RACE_NIGHTELF, 6);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Ancient Night Elves", GOSSIP_SENDER_MAIN, 61);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -799,6 +824,7 @@ public:
                 break;
 
             case 7: // Orc Selection
+                AddSwapPreview(player, RACE_ORC, 7);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Strength of the Orc", GOSSIP_SENDER_MAIN, 71);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -811,6 +837,7 @@ public:
                 break;
 
             case 8: // Tauren Selection
+                AddSwapPreview(player, RACE_TAUREN, 8);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Endurance of the Taurens", GOSSIP_SENDER_MAIN, 81);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -823,6 +850,7 @@ public:
                 break;
 
             case 9: // Troll Selection
+                AddSwapPreview(player, RACE_TROLL, 9);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Vodoo of the Trolls", GOSSIP_SENDER_MAIN, 91);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
@@ -835,6 +863,7 @@ public:
                 break;
 
             case 10: // Undead Selection
+                AddSwapPreview(player, RACE_UNDEAD_PLAYER, 10);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Will of the Forsaken", GOSSIP_SENDER_MAIN, 101);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
