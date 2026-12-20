@@ -5,13 +5,16 @@
  * written by the internal repo's tools/path-advice/generate.py and read once at startup. Columns: id (sheet row),
  * domain (1 PvE, 2 PvP, 3 PvP 19), class, tree_mask (bit per talent tab page 0 to 2), label, role, viable (1 or 0),
  * base_tiers and racial_tiers (race IDs: "," between equally good races, "|" before each worse tier; empty = no
- * notes), key_stat (the first of Strength 0, Agility 1, Stamina 2, Intellect 3, Spirit 4 in the row's stat priority;
- * 255 none), advisor_line (optional; replaces the default line for a path that is not viable).
+ * notes), stats (the row's stat priority as measured stats, in sheet order: 0 Strength, 1 Agility, 2 Stamina,
+ * 3 Intellect, 4 Spirit, 5 Armor, 6 Attack Power, 7 Spell Power; comma separated), advisor_line (optional; replaces the
+ * default line for a path that is not viable).
  *
  * Path guess: the talent tab page with the most points in the active spec (ties keep every tied page) selects the
- * rows of that class and domain whose tree_mask has the page. When more than one row matches, the row whose key stat
- * the character's gear raises most (stat minus create stat: gear, enchants, and buffs) wins; ties keep sheet order.
- * The character can pick another path from the rows of its class and domain.
+ * rows of that class and domain whose tree_mask has the page. When more than one row matches, the stats every
+ * candidate lists are dropped (they cannot tell the rows apart) and each row is scored on its first two remaining
+ * stats: the points of that stat on the character's equipped items, enchants and gems included (GearPoints), times
+ * its item budget weight (STAT_WEIGHTS). The highest score wins; ties keep sheet order. The character can pick another
+ * path from the rows of its class and domain.
  *
  * Gossip actions sent with GOSSIP_SENDER_ADVISOR: 1 to 3 evaluate that domain; 11 to 13 path list of that domain;
  * 1000 + row id evaluate that row.
@@ -25,6 +28,8 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "Item.h"
+#include "ItemTemplate.h"
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -32,6 +37,7 @@
 #include "SharedDefines.h"
 #include "World.h"
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -46,8 +52,26 @@ namespace
     constexpr uint32 ACTION_PICKER = 10;   // + domain
     constexpr uint32 ACTION_ROW = 1000;    // + row id
 
-    constexpr uint8 KEY_STAT_NONE = 255;
     constexpr uint8 MIN_TALENT_LEVEL = 10;
+    constexpr size_t DECIDING_STATS = 2; // each candidate row is scored on this many of its stats that set it apart
+
+    // The tofu_path_advice.stats codes.
+    enum MeasuredStat : uint8
+    {
+        MEASURED_STRENGTH = 0,
+        MEASURED_AGILITY,
+        MEASURED_STAMINA,
+        MEASURED_INTELLECT,
+        MEASURED_SPIRIT,
+        MEASURED_ARMOR,
+        MEASURED_ATTACK_POWER,
+        MEASURED_SPELL_POWER,
+        MAX_MEASURED_STATS
+    };
+
+    // Item budget cost of one point (warcraft.wiki.gg, Stat budget: primary stats 1, Stamina 2/3, Attack Power 1/2,
+    // bonus armor 1/14 as of 3.2). Spell Power is not on that page and counts as 1 (Chris, 2026-12-20).
+    constexpr float STAT_WEIGHTS[MAX_MEASURED_STATS] = { 1.0f, 1.0f, 2.0f / 3.0f, 1.0f, 1.0f, 1.0f / 14.0f, 0.5f, 1.0f };
 
     char const* const COLOR_GOOD = "|cff006400";
     char const* const COLOR_FAIR = "|cff8b4500";
@@ -64,7 +88,7 @@ namespace
         bool viable = false;
         std::vector<std::vector<uint8>> baseTiers;
         std::vector<std::vector<uint8>> racialTiers;
-        uint8 keyStat = KEY_STAT_NONE;
+        std::vector<uint8> stats;
         std::string advisorLine;
     };
 
@@ -107,11 +131,38 @@ namespace
         return result;
     }
 
+    // "2,5,1" -> {2, 5, 1}; unknown codes and repeats are dropped.
+    std::vector<uint8> ParseStats(std::string const& text)
+    {
+        std::vector<uint8> stats;
+        uint32 value = 0;
+        bool inNumber = false;
+        auto flush = [&]()
+        {
+            if (inNumber && value < MAX_MEASURED_STATS && std::find(stats.begin(), stats.end(), uint8(value)) == stats.end())
+                stats.push_back(uint8(value));
+            value = 0;
+            inNumber = false;
+        };
+        for (char c : text)
+        {
+            if (c >= '0' && c <= '9')
+            {
+                value = value * 10 + uint32(c - '0');
+                inNumber = true;
+            }
+            else
+                flush();
+        }
+        flush();
+        return stats;
+    }
+
     void LoadAdvice()
     {
         sAdvice.clear();
 
-        QueryResult result = WorldDatabase.Query("SELECT `id`, `domain`, `class`, `tree_mask`, `label`, `role`, `viable`, `base_tiers`, `racial_tiers`, `key_stat`, `advisor_line` FROM `tofu_path_advice` ORDER BY `id`");
+        QueryResult result = WorldDatabase.Query("SELECT `id`, `domain`, `class`, `tree_mask`, `label`, `role`, `viable`, `base_tiers`, `racial_tiers`, `stats`, `advisor_line` FROM `tofu_path_advice` ORDER BY `id`");
         if (!result)
         {
             LOG_ERROR("module", "TofuPathAdvisor: tofu_path_advice is empty or missing; Swirl and Biss have no notes on any path.");
@@ -131,7 +182,7 @@ namespace
             row.viable = fields[6].Get<uint8>() != 0;
             row.baseTiers = ParseTiers(fields[7].Get<std::string>());
             row.racialTiers = ParseTiers(fields[8].Get<std::string>());
-            row.keyStat = fields[9].Get<uint8>();
+            row.stats = ParseStats(fields[9].Get<std::string>());
             row.advisorLine = fields[10].Get<std::string>();
 
             if (row.domain < TofuPathAdvisor::DOMAIN_PVE || row.domain > TofuPathAdvisor::DOMAIN_PVP_19 || row.classId == 0 || row.classId >= MAX_CLASSES || (row.treeMask & 7) == 0)
@@ -139,9 +190,6 @@ namespace
                 LOG_ERROR("module", "TofuPathAdvisor: tofu_path_advice row {} has an invalid domain, class, or tree mask; skipped.", row.id);
                 continue;
             }
-            if (row.keyStat >= MAX_STATS)
-                row.keyStat = KEY_STAT_NONE;
-
             sAdvice.push_back(std::move(row));
         } while (result->NextRow());
 
@@ -178,12 +226,15 @@ namespace
     {
         switch (stat)
         {
-            case STAT_STRENGTH:  return "Strength";
-            case STAT_AGILITY:   return "Agility";
-            case STAT_STAMINA:   return "Stamina";
-            case STAT_INTELLECT: return "Intellect";
-            case STAT_SPIRIT:    return "Spirit";
-            default:             return "nothing";
+            case MEASURED_STRENGTH:     return "Strength";
+            case MEASURED_AGILITY:      return "Agility";
+            case MEASURED_STAMINA:      return "Stamina";
+            case MEASURED_INTELLECT:    return "Intellect";
+            case MEASURED_SPIRIT:       return "Spirit";
+            case MEASURED_ARMOR:        return "Armor";
+            case MEASURED_ATTACK_POWER: return "Attack Power";
+            case MEASURED_SPELL_POWER:  return "Spell Power";
+            default:                    return "nothing";
         }
     }
 
@@ -222,16 +273,100 @@ namespace
         }
     }
 
-    // How much the character's gear, enchants, and buffs raise this stat over its create (base) value.
-    float GearStat(Player* player, uint8 stat)
+    void AddItemStat(float (&points)[MAX_MEASURED_STATS], uint32 statType, int32 value)
     {
-        return player->GetStat(Stats(stat)) - player->GetCreateStat(Stats(stat));
+        switch (statType)
+        {
+            case ITEM_MOD_STRENGTH:            points[MEASURED_STRENGTH] += value; break;
+            case ITEM_MOD_AGILITY:             points[MEASURED_AGILITY] += value; break;
+            case ITEM_MOD_STAMINA:             points[MEASURED_STAMINA] += value; break;
+            case ITEM_MOD_INTELLECT:           points[MEASURED_INTELLECT] += value; break;
+            case ITEM_MOD_SPIRIT:              points[MEASURED_SPIRIT] += value; break;
+            case ITEM_MOD_ATTACK_POWER:
+            case ITEM_MOD_RANGED_ATTACK_POWER: points[MEASURED_ATTACK_POWER] += value; break;
+            case ITEM_MOD_SPELL_POWER:
+            case ITEM_MOD_SPELL_DAMAGE_DONE:   points[MEASURED_SPELL_POWER] += value; break;
+            default: break;
+        }
+    }
+
+    // Points of each measured stat on the equipped items: the item's own stats (heirlooms scaled to the character's
+    // level as in Player::_ApplyItemBonuses), its bonus armor (ArmorDamageModifier), and its enchants, gems, and random
+    // properties (as in Player::ApplyEnchantment). Base armor is left out: it comes with the armor type, not the budget.
+    void GearPoints(Player* player, float (&points)[MAX_MEASURED_STATS])
+    {
+        for (float& p : points)
+            p = 0.0f;
+
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item || item->IsBroken())
+                continue;
+            ItemTemplate const* proto = item->GetTemplate();
+            if (!proto)
+                continue;
+
+            ScalingStatDistributionEntry const* ssd = proto->ScalingStatDistribution ? sScalingStatDistributionStore.LookupEntry(proto->ScalingStatDistribution) : nullptr;
+            uint32 ssdLevel = player->GetLevel();
+            if (ssd && ssdLevel > ssd->MaxLevel)
+                ssdLevel = ssd->MaxLevel;
+            ScalingStatValuesEntry const* ssv = proto->ScalingStatValue ? sScalingStatValuesStore.LookupEntry(ssdLevel) : nullptr;
+
+            if (ssv && ssd)
+            {
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+                    if (ssd->StatMod[i] >= 0)
+                        AddItemStat(points, uint32(ssd->StatMod[i]), int32((ssv->getssdMultiplier(proto->ScalingStatValue) * ssd->Modifier[i]) / 10000));
+                points[MEASURED_SPELL_POWER] += ssv->getSpellBonus(proto->ScalingStatValue);
+            }
+            else if (!ssv)
+            {
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_STATS && i < proto->StatsCount; ++i)
+                    AddItemStat(points, proto->ItemStat[i].ItemStatType, proto->ItemStat[i].ItemStatValue);
+            }
+
+            if (proto->ArmorDamageModifier > 0)
+                points[MEASURED_ARMOR] += proto->ArmorDamageModifier;
+
+            for (uint8 enchantSlot = PERM_ENCHANTMENT_SLOT; enchantSlot < MAX_ENCHANTMENT_SLOT; ++enchantSlot)
+            {
+                uint32 const enchantId = item->GetEnchantmentId(EnchantmentSlot(enchantSlot));
+                if (!enchantId)
+                    continue;
+                SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchantId);
+                if (!enchant || enchant->requiredLevel > player->GetLevel())
+                    continue;
+
+                for (uint8 e = 0; e < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++e)
+                {
+                    uint32 const type = enchant->type[e];
+                    if (type != ITEM_ENCHANTMENT_TYPE_STAT && type != ITEM_ENCHANTMENT_TYPE_RESISTANCE)
+                        continue;
+
+                    uint32 amount = enchant->amount[e];
+                    if (!amount)
+                        if (ItemRandomSuffixEntry const* suffix = sItemRandomSuffixStore.LookupEntry(std::abs(item->GetItemRandomPropertyId())))
+                            for (uint8 k = 0; k < MAX_ITEM_ENCHANTMENT_EFFECTS; ++k)
+                                if (suffix->Enchantment[k] == enchantId)
+                                {
+                                    amount = uint32((suffix->AllocationPct[k] * item->GetItemSuffixFactor()) / 10000);
+                                    break;
+                                }
+
+                    if (type == ITEM_ENCHANTMENT_TYPE_STAT)
+                        AddItemStat(points, enchant->spellid[e], int32(amount));
+                    else if (enchant->spellid[e] == SPELL_SCHOOL_NORMAL)
+                        points[MEASURED_ARMOR] += amount;
+                }
+            }
+        }
     }
 
     struct Guess
     {
         AdviceRow const* row = nullptr;
-        bool byStat = false; // more than one row matched; the key stat decided
+        std::vector<uint8> deciding; // more than one row matched: the winner's stats that decided it
     };
 
     Guess GuessPath(Player* player, uint8 domain)
@@ -257,21 +392,46 @@ namespace
         if (candidates.size() == 1)
             return guess;
 
-        guess.byStat = true;
-        float best = 0.0f;
-        bool any = false;
+        // Stats every candidate lists cannot separate them.
+        std::vector<uint8> shared;
+        for (uint8 stat : candidates.front()->stats)
+        {
+            bool everywhere = true;
+            for (AdviceRow const* row : candidates)
+                if (std::find(row->stats.begin(), row->stats.end(), stat) == row->stats.end())
+                    everywhere = false;
+            if (everywhere)
+                shared.push_back(stat);
+        }
+
+        float gear[MAX_MEASURED_STATS];
+        GearPoints(player, gear);
+
+        float best = -1.0f;
         for (AdviceRow const* row : candidates)
         {
-            if (row->keyStat == KEY_STAT_NONE)
-                continue;
-            float const value = GearStat(player, row->keyStat);
-            if (!any || value > best)
+            std::vector<uint8> deciding;
+            float score = 0.0f;
+            for (uint8 stat : row->stats)
             {
-                best = value;
+                if (deciding.size() >= DECIDING_STATS)
+                    break;
+                if (std::find(shared.begin(), shared.end(), stat) != shared.end())
+                    continue;
+                deciding.push_back(stat);
+                score += gear[stat] * STAT_WEIGHTS[stat];
+            }
+            if (score > best)
+            {
+                best = score;
                 guess.row = row;
-                any = true;
+                guess.deciding = deciding;
             }
         }
+        if (best <= 0.0f)
+            guess.deciding.clear(); // nothing on the gear separates them; the first row stands
+        else // name only the stats the gear actually has
+            guess.deciding.erase(std::remove_if(guess.deciding.begin(), guess.deciding.end(), [&](uint8 stat) { return gear[stat] <= 0.0f; }), guess.deciding.end());
         return guess;
     }
 
@@ -325,14 +485,27 @@ namespace
         AddGossipItemFor(player, GOSSIP_ICON_TALK, "[EXIT]", GOSSIP_SENDER_MAIN, voice.closeAction);
     }
 
-    void ShowRow(Player* player, Creature* creature, AdviceRow const& row, bool guessedByStat, TofuPathAdvisor::Voice const& voice)
+    // "A", "A and B".
+    std::string StatList(std::vector<uint8> const& stats)
+    {
+        std::string text;
+        for (size_t i = 0; i < stats.size(); ++i)
+        {
+            if (i > 0)
+                text += i + 1 == stats.size() ? " and " : ", ";
+            text += StatName(stats[i]);
+        }
+        return text;
+    }
+
+    void ShowRow(Player* player, Creature* creature, AdviceRow const& row, std::vector<uint8> const& deciding, TofuPathAdvisor::Voice const& voice)
     {
         uint32 const pageAction = ACTION_ROW + row.id;
         ClearGossipMenuFor(player);
 
         AddGossipItemFor(player, GOSSIP_ICON_DOT, "Your path: " + row.label, TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, pageAction);
-        if (guessedByStat && row.keyStat != KEY_STAT_NONE)
-            AddGossipItemFor(player, GOSSIP_ICON_DOT, std::string("Your talents fit more than one path; your gear leans on ") + StatName(row.keyStat) + ", so I read you as " + row.role + ".", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, pageAction);
+        if (!deciding.empty())
+            AddGossipItemFor(player, GOSSIP_ICON_DOT, "Your talents fit more than one path; your gear leans on " + StatList(deciding) + ", so I read you as " + row.role + ".", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, pageAction);
 
         if (!row.viable)
         {
@@ -410,7 +583,7 @@ namespace TofuPathAdvisor
             return;
         }
 
-        ShowRow(player, creature, *guess.row, guess.byStat, voice);
+        ShowRow(player, creature, *guess.row, guess.deciding, voice);
     }
 
     bool HandleSelect(Player* player, Creature* creature, uint32 action, Voice const& voice)
@@ -428,7 +601,7 @@ namespace TofuPathAdvisor
             if (!row || row->classId != player->getClass())
                 CloseGossipMenuFor(player);
             else if (!ShowRefusal(player, creature, voice))
-                ShowRow(player, creature, *row, false, voice);
+                ShowRow(player, creature, *row, {}, voice);
         }
         else
             CloseGossipMenuFor(player);
