@@ -26,8 +26,11 @@ namespace TofuRacials
     uint8 CurrentRacialRace(Player const* player);
 
     // Charges goldCost gold, records race as the character's base attribute choice (or clears it when race is the
-    // character's own race), and changes the character's base attributes to that race's (player_race_stats).
+    // character's own race), and changes the character's white base stats to that race's (player_race_stats).
     void DoStatSwap(Player* player, uint8 race, int32 goldCost);
+
+    // True when core patch 0009's level stats hook is on (Tofu.Players.LevelStatsHook = 1); base attribute swaps need it.
+    bool BaseAttributesEnabled();
 
     // The race whose base attributes the character uses now: its stored choice, or its own race.
     uint8 CurrentStatRace(Player const* player);

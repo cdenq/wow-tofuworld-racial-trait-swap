@@ -18,14 +18,14 @@
  *   (900003) on a Water Elemental, Shadowfiend, or Treant summoned by its owner.
  * - Base attributes, a separate choice: a stat swap stores the chosen race in acore_characters.tofu_stat_swap (no row
  *   means the character's own race). The core builds base stats as class base plus the race's player_race_stats
- *   modifier, and race modifiers do not depend on level, so the difference (chosen race minus own race) is added once
- *   per login as a flat BASE_VALUE stat modifier (the modifier group items use; nothing in the core resets it while the
- *   character is in the world). The amount applied is tracked per character, so a new choice replaces the old one and
- *   never stacks.
+ *   modifier; through core patch 0009's OnPlayerLevelStats hook (Tofu.Players.LevelStatsHook = 1) the module replaces
+ *   the own race's modifier with the chosen race's every time the core sets the create stats (load, level-up,
+ *   .reset stats), so the white base stats are the chosen race's. A swap in the world changes the create stats at once.
  */
 
 #include "TofuRacials.h"
 #include "Chat.h"
+#include "Config.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
@@ -201,42 +201,62 @@ namespace
         return itr != rows.end() ? itr->second.mod[stat] : 0;
     }
 
-    // Base attribute choices and the flat amounts applied, for characters that are logged in (guid low part).
-    struct AppliedStats
-    {
-        int32 amount[MAX_STATS] = { };
-    };
-
+    // Base attribute choices of characters loaded since their last logout (guid low part to race; 0 = own race). The
+    // core asks for level stats while it loads the character, before the login hook, so the choice is read on first use.
     std::mutex statLock;
     std::unordered_map<uint32, uint8> statChoiceCache;
-    std::unordered_map<uint32, AppliedStats> statAppliedCache;
-
-    uint8 CachedStatChoice(uint32 guidLow)
-    {
-        std::lock_guard<std::mutex> guard(statLock);
-        auto itr = statChoiceCache.find(guidLow);
-        return itr != statChoiceCache.end() ? itr->second : 0;
-    }
 
     void CacheStatChoice(uint32 guidLow, uint8 race)
     {
         std::lock_guard<std::mutex> guard(statLock);
-        if (race)
-            statChoiceCache[guidLow] = race;
-        else
-            statChoiceCache.erase(guidLow);
+        statChoiceCache[guidLow] = race;
     }
 
     void ForgetStats(uint32 guidLow)
     {
         std::lock_guard<std::mutex> guard(statLock);
         statChoiceCache.erase(guidLow);
-        statAppliedCache.erase(guidLow);
+    }
+
+    uint8 LoadStatChoice(Player const* player)
+    {
+        uint32 const guidLow = player->GetGUID().GetCounter();
+        uint8 const native = player->getRace(true);
+        uint8 race = 0;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `race` FROM `tofu_stat_swap` WHERE `guid` = {}", guidLow))
+        {
+            race = result->Fetch()[0].Get<uint8>();
+            if (!RacialSkillLine(race))
+            {
+                LOG_ERROR("module", "TofuRacials: character {} has invalid stored base attribute race {}; ignoring it.", guidLow, uint32(race));
+                race = 0;
+            }
+        }
+
+        if (race == native)
+            race = 0;
+
+        CacheStatChoice(guidLow, race);
+        return race;
     }
 
     uint8 EffectiveStatRace(Player const* player)
     {
-        uint8 const chosen = CachedStatChoice(player->GetGUID().GetCounter());
+        uint8 chosen = 0;
+        bool loaded = false;
+        {
+            std::lock_guard<std::mutex> guard(statLock);
+            auto itr = statChoiceCache.find(player->GetGUID().GetCounter());
+            if (itr != statChoiceCache.end())
+            {
+                chosen = itr->second;
+                loaded = true;
+            }
+        }
+
+        if (!loaded)
+            chosen = LoadStatChoice(player);
+
         return chosen ? chosen : player->getRace(true);
     }
 
@@ -255,57 +275,10 @@ namespace
         }
     }
 
-    void LoadStatChoice(Player* player)
+    uint32 ShiftedStat(uint32 value, int32 change)
     {
-        uint32 const guidLow = player->GetGUID().GetCounter();
-        QueryResult result = CharacterDatabase.Query("SELECT `race` FROM `tofu_stat_swap` WHERE `guid` = {}", guidLow);
-        if (!result)
-        {
-            CacheStatChoice(guidLow, 0);
-            return;
-        }
-
-        uint8 const race = result->Fetch()[0].Get<uint8>();
-        if (!RacialSkillLine(race))
-        {
-            LOG_ERROR("module", "TofuRacials: character {} has invalid stored base attribute race {}; ignoring it.", guidLow, uint32(race));
-            CacheStatChoice(guidLow, 0);
-            return;
-        }
-
-        CacheStatChoice(guidLow, race == player->getRace(true) ? 0 : race);
-    }
-
-    // Makes the flat base stat modifier equal to (effective race modifier - own race modifier) for each stat,
-    // applying only the change from what this module applied before.
-    void ApplyStats(Player* player)
-    {
-        uint32 const guidLow = player->GetGUID().GetCounter();
-        uint8 const native = player->getRace(true);
-        uint8 const effective = EffectiveStatRace(player);
-
-        AppliedStats wanted;
-        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
-            wanted.amount[i] = StatModifier(effective, i) - StatModifier(native, i);
-
-        AppliedStats before;
-        {
-            std::lock_guard<std::mutex> guard(statLock);
-            auto itr = statAppliedCache.find(guidLow);
-            if (itr != statAppliedCache.end())
-                before = itr->second;
-            statAppliedCache[guidLow] = wanted;
-        }
-
-        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
-        {
-            int32 const change = wanted.amount[i] - before.amount[i];
-            if (!change)
-                continue;
-
-            player->HandleStatFlatModifier(UnitMods(UNIT_MOD_STAT_START + i), BASE_VALUE, float(change), true);
-            player->UpdateStatBuffMod(Stats(i));
-        }
+        int64 const shifted = int64(value) + change;
+        return shifted > 0 ? uint32(shifted) : 0;
     }
 
     void StoreChoice(Player* player, uint8 race)
@@ -427,7 +400,7 @@ uint8 TofuRacials::CurrentRacialRace(Player const* player)
 
 void TofuRacials::DoStatSwap(Player* player, uint8 race, int32 goldCost)
 {
-    if (!player || !RacialSkillLine(race))
+    if (!player || !RacialSkillLine(race) || !BaseAttributesEnabled())
         return;
 
     if (goldCost > 0)
@@ -442,9 +415,27 @@ void TofuRacials::DoStatSwap(Player* player, uint8 race, int32 goldCost)
         player->ModifyMoney(-int32(cost));
     }
 
-    player->CastSpell(player, SPELL_VISUAL_LEVEL_UP, true);
+    // The create stats hold the old race's modifiers; move them to the new race's and recalculate everything that depends on them.
+    uint8 const before = EffectiveStatRace(player);
     StoreStatChoice(player, race);
-    ApplyStats(player);
+    uint8 const after = EffectiveStatRace(player);
+    if (before != after)
+    {
+        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+        {
+            int32 const change = StatModifier(after, i) - StatModifier(before, i);
+            player->SetCreateStat(Stats(i), float(ShiftedStat(uint32(player->GetCreateStat(Stats(i))), change)));
+        }
+
+        player->UpdateAllStats();
+    }
+
+    player->CastSpell(player, SPELL_VISUAL_LEVEL_UP, true);
+}
+
+bool TofuRacials::BaseAttributesEnabled()
+{
+    return sConfigMgr->GetOption<bool>("Tofu.Players.LevelStatsHook", false);
 }
 
 uint8 TofuRacials::CurrentStatRace(Player const* player)
@@ -464,7 +455,8 @@ public:
         PLAYERHOOK_ON_LOGIN,
         PLAYERHOOK_ON_LOGOUT,
         PLAYERHOOK_ON_DELETE_FROM_DB,
-        PLAYERHOOK_CAN_LEARN_SPELL
+        PLAYERHOOK_CAN_LEARN_SPELL,
+        PLAYERHOOK_ON_LEVEL_STATS
     }) { }
 
     void OnPlayerLogin(Player* player) override
@@ -479,11 +471,6 @@ public:
         }
 
         EnforceRacials(player);
-
-        // The Player object is new at every login, so nothing this module applied before is on it.
-        ForgetStats(player->GetGUID().GetCounter());
-        LoadStatChoice(player);
-        ApplyStats(player);
     }
 
     void OnPlayerLogout(Player* player) override
@@ -506,6 +493,18 @@ public:
             return true;
 
         return DesiredRacials(EffectiveRace(player), player->getClass()).count(spellId) != 0;
+    }
+
+    // Core patch 0009: the core's base stats for this level hold the own race's player_race_stats modifiers; use the chosen race's.
+    void OnPlayerLevelStats(Player* player, uint8 /*level*/, std::array<uint32, MAX_STATS>& stats) override
+    {
+        uint8 const native = player->getRace(true);
+        uint8 const effective = EffectiveStatRace(player);
+        if (effective == native)
+            return;
+
+        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+            stats[i] = ShiftedStat(stats[i], StatModifier(effective, i) - StatModifier(native, i));
     }
 };
 

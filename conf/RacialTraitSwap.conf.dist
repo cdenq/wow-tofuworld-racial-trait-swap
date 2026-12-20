@@ -23,4 +23,14 @@ Azerothcore.Racial.Trait.Swap.Announce.enable = 1
 Racial.Traits.Swap.Gold = 10
 
 #
+#    Tofu.Players.LevelStatsHook
+#         Description: Turns on core patch 0009's level stats hook, which the base attribute swap uses to set a
+#                      character's white base stats to another race's (player_race_stats). Needs the Tofu Worldview
+#                      core patch 0009; without it this key does nothing. At 0 Swirl hides the base attribute swap.
+#         Default:    0 - (Disabled)
+#                     1 - (Enabled)
+
+Tofu.Players.LevelStatsHook = 0
+
+#
 ###################################################################################################

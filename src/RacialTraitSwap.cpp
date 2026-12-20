@@ -29,7 +29,8 @@
  * Tofu Worldview fork (2026-11-18): the per-race learn blocks are replaced by TofuRacials::DoSwap, which stores the
  * choice and learns the racial variants for the character's class from SkillLineAbility (see TofuRacials.cpp).
  * Tofu Worldview fork (2026-12-20): the greeting offers two swaps, racial traits (cultural background) and base
- * attributes (physical training, TofuRacials::DoStatSwap); a commit re-opens the race's page instead of closing.
+ * attributes (physical training, TofuRacials::DoStatSwap; shown only with core patch 0009's Tofu.Players.LevelStatsHook
+ * = 1); a commit re-opens the race's page instead of closing.
  *
  * Gossip actions: 12 greeting; 11 racial race list; 1 to 10 racial race pages, with their commits 112, 212, 31, 41,
  * 51, 61, 71, 81, 91, 101; 13 base attribute race list; 1300 + race a base attribute page; 1400 + race its commit;
@@ -833,12 +834,18 @@ public:
         {
             case ACTION_GREETING:
                 AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Racial traits: change my cultural background", GOSSIP_SENDER_MAIN, ACTION_RACIAL_LIST);
-                AddGossipItemFor(player, GOSSIP_ICON_TRAINER, "Base attributes: change my physical training", GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
+                if (TofuRacials::BaseAttributesEnabled())
+                    AddGossipItemFor(player, GOSSIP_ICON_TRAINER, "Base attributes: change my physical training", GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
                 SendGossipMenuFor(player, 98888, creature->GetGUID());
                 break;
 
             case ACTION_STAT_LIST:
+                if (!TofuRacials::BaseAttributesEnabled())
+                {
+                    CloseGossipMenuFor(player);
+                    break;
+                }
                 AddGossipItemFor(player, GOSSIP_ICON_DOT, std::string("Your base attributes: ") + RaceName(TofuRacials::CurrentStatRace(player)), GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
                 for (uint8 race : TOFU_MENU_RACES)
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, raceLabel(race), GOSSIP_SENDER_MAIN, ACTION_STAT_PAGE + race);
@@ -992,7 +999,9 @@ public:
                 return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_UNDEAD_PLAYER)); // stays open on the updated page
 
             default:
-                if (gossipListId > ACTION_STAT_PAGE && gossipListId < ACTION_STAT_COMMIT && IsMenuRace(gossipListId - ACTION_STAT_PAGE))
+                if (!TofuRacials::BaseAttributesEnabled() && gossipListId > ACTION_STAT_PAGE)
+                    CloseGossipMenuFor(player);
+                else if (gossipListId > ACTION_STAT_PAGE && gossipListId < ACTION_STAT_COMMIT && IsMenuRace(gossipListId - ACTION_STAT_PAGE))
                 {
                     uint8 const race = uint8(gossipListId - ACTION_STAT_PAGE);
                     AddStatPreview(player, race, gossipListId);
