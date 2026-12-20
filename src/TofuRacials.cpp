@@ -16,6 +16,12 @@
  *   and its choice is stored.
  * - Custom spells: Arcane Torrent for druids (900001) energizes by form; Command (900002) puts a 5% damage aura
  *   (900003) on a Water Elemental, Shadowfiend, or Treant summoned by its owner.
+ * - Base attributes, a separate choice: a stat swap stores the chosen race in acore_characters.tofu_stat_swap (no row
+ *   means the character's own race). The core builds base stats as class base plus the race's player_race_stats
+ *   modifier, and race modifiers do not depend on level, so the difference (chosen race minus own race) is added once
+ *   per login as a flat BASE_VALUE stat modifier (the modifier group items use; nothing in the core resets it while the
+ *   character is in the world). The amount applied is tracked per character, so a new choice replaces the old one and
+ *   never stacks.
  */
 
 #include "TofuRacials.h"
@@ -155,6 +161,153 @@ namespace
         return chosen ? chosen : NativeRace(player);
     }
 
+    // player_race_stats, read once on first use (the same rows the core reads at startup), indexed by race.
+    struct RaceStatRow
+    {
+        int32 mod[MAX_STATS] = { };
+    };
+
+    std::unordered_map<uint8, RaceStatRow> const& RaceStatRows()
+    {
+        static std::unordered_map<uint8, RaceStatRow> const rows = []()
+        {
+            std::unordered_map<uint8, RaceStatRow> loaded;
+            if (QueryResult result = WorldDatabase.Query("SELECT `Race`, `Strength`, `Agility`, `Stamina`, `Intellect`, `Spirit` FROM `player_race_stats`"))
+            {
+                do
+                {
+                    Field* fields = result->Fetch();
+                    RaceStatRow& row = loaded[fields[0].Get<uint8>()];
+                    for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+                        row.mod[i] = fields[i + 1].Get<int16>();
+                } while (result->NextRow());
+            }
+            else
+                LOG_ERROR("module", "TofuRacials: player_race_stats is empty; base attribute swaps change nothing.");
+
+            return loaded;
+        }();
+
+        return rows;
+    }
+
+    int32 StatModifier(uint8 race, uint8 stat)
+    {
+        if (stat >= MAX_STATS)
+            return 0;
+
+        auto const& rows = RaceStatRows();
+        auto itr = rows.find(race);
+        return itr != rows.end() ? itr->second.mod[stat] : 0;
+    }
+
+    // Base attribute choices and the flat amounts applied, for characters that are logged in (guid low part).
+    struct AppliedStats
+    {
+        int32 amount[MAX_STATS] = { };
+    };
+
+    std::mutex statLock;
+    std::unordered_map<uint32, uint8> statChoiceCache;
+    std::unordered_map<uint32, AppliedStats> statAppliedCache;
+
+    uint8 CachedStatChoice(uint32 guidLow)
+    {
+        std::lock_guard<std::mutex> guard(statLock);
+        auto itr = statChoiceCache.find(guidLow);
+        return itr != statChoiceCache.end() ? itr->second : 0;
+    }
+
+    void CacheStatChoice(uint32 guidLow, uint8 race)
+    {
+        std::lock_guard<std::mutex> guard(statLock);
+        if (race)
+            statChoiceCache[guidLow] = race;
+        else
+            statChoiceCache.erase(guidLow);
+    }
+
+    void ForgetStats(uint32 guidLow)
+    {
+        std::lock_guard<std::mutex> guard(statLock);
+        statChoiceCache.erase(guidLow);
+        statAppliedCache.erase(guidLow);
+    }
+
+    uint8 EffectiveStatRace(Player const* player)
+    {
+        uint8 const chosen = CachedStatChoice(player->GetGUID().GetCounter());
+        return chosen ? chosen : player->getRace(true);
+    }
+
+    void StoreStatChoice(Player* player, uint8 race)
+    {
+        uint32 const guidLow = player->GetGUID().GetCounter();
+        if (!race || race == player->getRace(true))
+        {
+            CharacterDatabase.Execute("DELETE FROM `tofu_stat_swap` WHERE `guid` = {}", guidLow);
+            CacheStatChoice(guidLow, 0);
+        }
+        else
+        {
+            CharacterDatabase.Execute("REPLACE INTO `tofu_stat_swap` (`guid`, `race`) VALUES ({}, {})", guidLow, uint32(race));
+            CacheStatChoice(guidLow, race);
+        }
+    }
+
+    void LoadStatChoice(Player* player)
+    {
+        uint32 const guidLow = player->GetGUID().GetCounter();
+        QueryResult result = CharacterDatabase.Query("SELECT `race` FROM `tofu_stat_swap` WHERE `guid` = {}", guidLow);
+        if (!result)
+        {
+            CacheStatChoice(guidLow, 0);
+            return;
+        }
+
+        uint8 const race = result->Fetch()[0].Get<uint8>();
+        if (!RacialSkillLine(race))
+        {
+            LOG_ERROR("module", "TofuRacials: character {} has invalid stored base attribute race {}; ignoring it.", guidLow, uint32(race));
+            CacheStatChoice(guidLow, 0);
+            return;
+        }
+
+        CacheStatChoice(guidLow, race == player->getRace(true) ? 0 : race);
+    }
+
+    // Makes the flat base stat modifier equal to (effective race modifier - own race modifier) for each stat,
+    // applying only the change from what this module applied before.
+    void ApplyStats(Player* player)
+    {
+        uint32 const guidLow = player->GetGUID().GetCounter();
+        uint8 const native = player->getRace(true);
+        uint8 const effective = EffectiveStatRace(player);
+
+        AppliedStats wanted;
+        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+            wanted.amount[i] = StatModifier(effective, i) - StatModifier(native, i);
+
+        AppliedStats before;
+        {
+            std::lock_guard<std::mutex> guard(statLock);
+            auto itr = statAppliedCache.find(guidLow);
+            if (itr != statAppliedCache.end())
+                before = itr->second;
+            statAppliedCache[guidLow] = wanted;
+        }
+
+        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+        {
+            int32 const change = wanted.amount[i] - before.amount[i];
+            if (!change)
+                continue;
+
+            player->HandleStatFlatModifier(UnitMods(UNIT_MOD_STAT_START + i), BASE_VALUE, float(change), true);
+            player->UpdateStatBuffMod(Stats(i));
+        }
+    }
+
     void StoreChoice(Player* player, uint8 race)
     {
         uint32 const guidLow = player->GetGUID().GetCounter();
@@ -272,6 +425,38 @@ uint8 TofuRacials::CurrentRacialRace(Player const* player)
     return player ? EffectiveRace(player) : 0;
 }
 
+void TofuRacials::DoStatSwap(Player* player, uint8 race, int32 goldCost)
+{
+    if (!player || !RacialSkillLine(race))
+        return;
+
+    if (goldCost > 0)
+    {
+        uint32 const cost = uint32(goldCost) * GOLD;
+        if (!player->HasEnoughMoney(cost))
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("You do not have enough gold to change your base attributes.");
+            return;
+        }
+
+        player->ModifyMoney(-int32(cost));
+    }
+
+    player->CastSpell(player, SPELL_VISUAL_LEVEL_UP, true);
+    StoreStatChoice(player, race);
+    ApplyStats(player);
+}
+
+uint8 TofuRacials::CurrentStatRace(Player const* player)
+{
+    return player ? EffectiveStatRace(player) : 0;
+}
+
+int32 TofuRacials::RaceStatModifier(uint8 race, uint8 stat)
+{
+    return StatModifier(race, stat);
+}
+
 class TofuRacialsPlayerScript : public PlayerScript
 {
 public:
@@ -294,17 +479,25 @@ public:
         }
 
         EnforceRacials(player);
+
+        // The Player object is new at every login, so nothing this module applied before is on it.
+        ForgetStats(player->GetGUID().GetCounter());
+        LoadStatChoice(player);
+        ApplyStats(player);
     }
 
     void OnPlayerLogout(Player* player) override
     {
         CacheChoice(player->GetGUID().GetCounter(), 0);
+        ForgetStats(player->GetGUID().GetCounter());
     }
 
     void OnPlayerDeleteFromDB(CharacterDatabaseTransaction trans, uint32 guid) override
     {
         trans->Append("DELETE FROM `tofu_racial_swap` WHERE `guid` = {}", guid);
+        trans->Append("DELETE FROM `tofu_stat_swap` WHERE `guid` = {}", guid);
         CacheChoice(guid, 0);
+        ForgetStats(guid);
     }
 
     bool OnPlayerCanLearnSpell(Player* player, uint32 spellId) override

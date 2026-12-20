@@ -24,6 +24,16 @@ namespace TofuRacials
 
     // The race whose racials the character uses now: its stored choice, or its own race.
     uint8 CurrentRacialRace(Player const* player);
+
+    // Charges goldCost gold, records race as the character's base attribute choice (or clears it when race is the
+    // character's own race), and changes the character's base attributes to that race's (player_race_stats).
+    void DoStatSwap(Player* player, uint8 race, int32 goldCost);
+
+    // The race whose base attributes the character uses now: its stored choice, or its own race.
+    uint8 CurrentStatRace(Player const* player);
+
+    // This race's modifier for one stat (STAT_STRENGTH to STAT_SPIRIT) from player_race_stats, as the core adds it to the class base.
+    int32 RaceStatModifier(uint8 race, uint8 stat);
 }
 
 #endif

@@ -28,6 +28,12 @@
  *
  * Tofu Worldview fork (2026-11-18): the per-race learn blocks are replaced by TofuRacials::DoSwap, which stores the
  * choice and learns the racial variants for the character's class from SkillLineAbility (see TofuRacials.cpp).
+ * Tofu Worldview fork (2026-12-20): the greeting offers two swaps, racial traits (cultural background) and base
+ * attributes (physical training, TofuRacials::DoStatSwap); a commit re-opens the race's page instead of closing.
+ *
+ * Gossip actions: 12 greeting; 11 racial race list; 1 to 10 racial race pages, with their commits 112, 212, 31, 41,
+ * 51, 61, 71, 81, 91, 101; 13 base attribute race list; 1300 + race a base attribute page; 1400 + race its commit;
+ * 1111 close.
  */
 
 #include "Chat.h"
@@ -365,6 +371,89 @@ namespace
         addLines(next, now, "|cff006400Gain:|r ");
         addLines(now, next, "|cff8b0000Lose:|r ");
     }
+
+    constexpr uint32 ACTION_GREETING = 12;
+    constexpr uint32 ACTION_RACIAL_LIST = 11;
+    constexpr uint32 ACTION_STAT_LIST = 13;
+    constexpr uint32 ACTION_STAT_PAGE = 1300;   // + race
+    constexpr uint32 ACTION_STAT_COMMIT = 1400; // + race
+    constexpr uint32 ACTION_CLOSE = 1111;
+
+    constexpr uint32 TOFU_TEXT_RACIAL_LIST = 900087;
+    constexpr uint32 TOFU_TEXT_STAT_LIST = 900088;
+    constexpr uint32 TOFU_TEXT_STAT_PAGE = 900089;
+
+    // Swirl's race lists, in menu order.
+    constexpr uint8 TOFU_MENU_RACES[] = { RACE_BLOODELF, RACE_DRAENEI, RACE_DWARF, RACE_GNOME, RACE_HUMAN, RACE_NIGHTELF, RACE_ORC, RACE_TAUREN, RACE_TROLL, RACE_UNDEAD_PLAYER };
+
+    bool IsMenuRace(uint32 race)
+    {
+        return std::find(std::begin(TOFU_MENU_RACES), std::end(TOFU_MENU_RACES), race) != std::end(TOFU_MENU_RACES);
+    }
+
+    char const* RaceName(uint8 race)
+    {
+        switch (race)
+        {
+            case RACE_HUMAN:         return "Human";
+            case RACE_ORC:           return "Orc";
+            case RACE_DWARF:         return "Dwarf";
+            case RACE_NIGHTELF:      return "Night Elf";
+            case RACE_UNDEAD_PLAYER: return "Forsaken";
+            case RACE_TAUREN:        return "Tauren";
+            case RACE_GNOME:         return "Gnome";
+            case RACE_TROLL:         return "Troll";
+            case RACE_BLOODELF:      return "Blood Elf";
+            case RACE_DRAENEI:       return "Draenei";
+            default:                 return "Unknown";
+        }
+    }
+
+    // The racial race page action of a race (the upstream numbering).
+    uint32 RacialPageAction(uint8 race)
+    {
+        switch (race)
+        {
+            case RACE_BLOODELF:      return 1;
+            case RACE_DRAENEI:       return 2;
+            case RACE_DWARF:         return 3;
+            case RACE_GNOME:         return 4;
+            case RACE_HUMAN:         return 5;
+            case RACE_NIGHTELF:      return 6;
+            case RACE_ORC:           return 7;
+            case RACE_TAUREN:        return 8;
+            case RACE_TROLL:         return 9;
+            case RACE_UNDEAD_PLAYER: return 10;
+            default:                 return ACTION_RACIAL_LIST;
+        }
+    }
+
+    std::string Signed(int32 value)
+    {
+        return (value > 0 ? "+" : "") + std::to_string(value);
+    }
+
+    // One line per base attribute: the race modifier now and after training as this race (green up, red down); each line re-opens the page.
+    void AddStatPreview(Player* player, uint8 race, uint32 pageAction)
+    {
+        static char const* const statNames[MAX_STATS] = { "Strength", "Agility", "Stamina", "Intellect", "Spirit" };
+
+        uint8 const current = TofuRacials::CurrentStatRace(player);
+        if (current == race)
+            AddGossipItemFor(player, GOSSIP_ICON_DOT, "You already have these base attributes.", GOSSIP_SENDER_MAIN, pageAction);
+
+        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+        {
+            int32 const now = TofuRacials::RaceStatModifier(current, i);
+            int32 const next = TofuRacials::RaceStatModifier(race, i);
+            std::string line = std::string(statNames[i]) + ": " + Signed(now) + " to " + Signed(next);
+            if (next > now)
+                line = "|cff006400" + line + "|r";
+            else if (next < now)
+                line = "|cff8b0000" + line + "|r";
+            AddGossipItemFor(player, GOSSIP_ICON_DOT, line, GOSSIP_SENDER_MAIN, pageAction);
+        }
+    }
 }
 
 class npc_race_trait_swap : public CreatureScript
@@ -372,11 +461,11 @@ class npc_race_trait_swap : public CreatureScript
 public:
     npc_race_trait_swap() : CreatureScript("npc_race_trait_swap") { }
 
-    // The greeting page is the race list (action 11, also the target of every Back option).
+    // The greeting page offers the two swaps (action 12, also the target of the race lists' Back option).
     bool OnGossipHello(Player* player, Creature* creature) override
     {
         ClearGossipMenuFor(player);
-        return OnGossipSelect(player, creature, 0, 11);
+        return OnGossipSelect(player, creature, 0, ACTION_GREETING);
     }
 
     bool OnGossipSelect(Player* player, Creature* creature, uint32 /*menuId*/, uint32 gossipListId) override
@@ -719,13 +808,49 @@ public:
         if (RTS1 > 0)
             messageUN << " - " << RTS1 << localizedGold;
 
+        // The race list labels (icon, name, price) by race, for the base attribute list.
+        auto raceLabel = [&](uint8 race) -> std::string
+        {
+            switch (race)
+            {
+                case RACE_BLOODELF:      return messageBE.str();
+                case RACE_DRAENEI:       return messageDR.str();
+                case RACE_DWARF:         return messageDW.str();
+                case RACE_GNOME:         return messageGN.str();
+                case RACE_HUMAN:         return messageHU.str();
+                case RACE_NIGHTELF:      return messageNE.str();
+                case RACE_ORC:           return messageOR.str();
+                case RACE_TAUREN:        return messageTA.str();
+                case RACE_TROLL:         return messageTR.str();
+                case RACE_UNDEAD_PLAYER: return messageUN.str();
+                default:                 return RaceName(race);
+            }
+        };
+
         ClearGossipMenuFor(player);
 
         switch (gossipListId)
         {
+            case ACTION_GREETING:
+                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Racial traits: change my cultural background", GOSSIP_SENDER_MAIN, ACTION_RACIAL_LIST);
+                AddGossipItemFor(player, GOSSIP_ICON_TRAINER, "Base attributes: change my physical training", GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
+                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
+                SendGossipMenuFor(player, 98888, creature->GetGUID());
+                break;
+
+            case ACTION_STAT_LIST:
+                AddGossipItemFor(player, GOSSIP_ICON_DOT, std::string("Your base attributes: ") + RaceName(TofuRacials::CurrentStatRace(player)), GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
+                for (uint8 race : TOFU_MENU_RACES)
+                    AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, raceLabel(race), GOSSIP_SENDER_MAIN, ACTION_STAT_PAGE + race);
+                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_GREETING);
+                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
+                SendGossipMenuFor(player, TOFU_TEXT_STAT_LIST, creature->GetGUID());
+                break;
+
             case 11:
                 if (player)
                 {
+                    AddGossipItemFor(player, GOSSIP_ICON_DOT, std::string("Your racial traits: ") + RaceName(TofuRacials::CurrentRacialRace(player)), GOSSIP_SENDER_MAIN, ACTION_RACIAL_LIST);
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageBE.str(), GOSSIP_SENDER_MAIN, 1); // Blood Elf Selection
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageDR.str(), GOSSIP_SENDER_MAIN, 2); // Draenei Selection
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageDW.str(), GOSSIP_SENDER_MAIN, 3); // Dwarves Selection
@@ -736,8 +861,9 @@ public:
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageTA.str(), GOSSIP_SENDER_MAIN, 8); // Tauren Selection
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageTR.str(), GOSSIP_SENDER_MAIN, 9); // Troll Selection
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageUN.str(), GOSSIP_SENDER_MAIN, 10); // Undead
+                    AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_GREETING);
                     AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
-                    SendGossipMenuFor(player, 98888, creature->GetGUID());
+                    SendGossipMenuFor(player, TOFU_TEXT_RACIAL_LIST, creature->GetGUID());
                 }
                 break;
 
@@ -754,9 +880,8 @@ public:
                 break;
 
             case 112: // Blood Elf
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_BLOODELF, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_BLOODELF)); // stays open on the updated page
 
             case 2: // Draenei Selection
                 AddSwapPreview(player, RACE_DRAENEI, 2);
@@ -767,9 +892,8 @@ public:
                 break;
 
             case 212: // Draenei
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_DRAENEI, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_DRAENEI)); // stays open on the updated page
 
             case 3: // Dwarves Selection
                 AddSwapPreview(player, RACE_DWARF, 3);
@@ -780,9 +904,8 @@ public:
                 break;
 
             case 31: // Dwarves
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_DWARF, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_DWARF)); // stays open on the updated page
 
             case 4: // Gnome Selection
                 AddSwapPreview(player, RACE_GNOME, 4);
@@ -793,9 +916,8 @@ public:
                 break;
 
             case 41: // Gnome
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_GNOME, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_GNOME)); // stays open on the updated page
 
             case 5: // Human Selection
                 AddSwapPreview(player, RACE_HUMAN, 5);
@@ -806,9 +928,8 @@ public:
                 break;
 
             case 51: // Human
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_HUMAN, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_HUMAN)); // stays open on the updated page
 
             case 6: // Night Elf Selection
                 AddSwapPreview(player, RACE_NIGHTELF, 6);
@@ -819,9 +940,8 @@ public:
                 break;
 
             case 61: // Night Elf
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_NIGHTELF, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_NIGHTELF)); // stays open on the updated page
 
             case 7: // Orc Selection
                 AddSwapPreview(player, RACE_ORC, 7);
@@ -832,9 +952,8 @@ public:
                 break;
 
             case 71: // Orc
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_ORC, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_ORC)); // stays open on the updated page
 
             case 8: // Tauren Selection
                 AddSwapPreview(player, RACE_TAUREN, 8);
@@ -845,9 +964,8 @@ public:
                 break;
 
             case 81: // Tauren
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_TAUREN, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_TAUREN)); // stays open on the updated page
 
             case 9: // Troll Selection
                 AddSwapPreview(player, RACE_TROLL, 9);
@@ -858,9 +976,8 @@ public:
                 break;
 
             case 91: // Troll
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_TROLL, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_TROLL)); // stays open on the updated page
 
             case 10: // Undead Selection
                 AddSwapPreview(player, RACE_UNDEAD_PLAYER, 10);
@@ -871,11 +988,26 @@ public:
                 break;
 
             case 101: // Undead
-                CloseGossipMenuFor(player);
                 TofuRacials::DoSwap(player, RACE_UNDEAD_PLAYER, RTS1);
-                break;
+                return OnGossipSelect(player, creature, 0, RacialPageAction(RACE_UNDEAD_PLAYER)); // stays open on the updated page
 
             default:
+                if (gossipListId > ACTION_STAT_PAGE && gossipListId < ACTION_STAT_COMMIT && IsMenuRace(gossipListId - ACTION_STAT_PAGE))
+                {
+                    uint8 const race = uint8(gossipListId - ACTION_STAT_PAGE);
+                    AddStatPreview(player, race, gossipListId);
+                    if (TofuRacials::CurrentStatRace(player) != race)
+                        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, std::string("Train as the ") + RaceName(race), GOSSIP_SENDER_MAIN, ACTION_STAT_COMMIT + race);
+                    AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
+                    AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
+                    SendGossipMenuFor(player, TOFU_TEXT_STAT_PAGE, creature->GetGUID());
+                }
+                else if (gossipListId > ACTION_STAT_COMMIT && IsMenuRace(gossipListId - ACTION_STAT_COMMIT))
+                {
+                    uint8 const race = uint8(gossipListId - ACTION_STAT_COMMIT);
+                    TofuRacials::DoStatSwap(player, race, RTS1);
+                    return OnGossipSelect(player, creature, 0, ACTION_STAT_PAGE + race); // stays open on the updated page
+                }
                 break;
         }
         return true;
