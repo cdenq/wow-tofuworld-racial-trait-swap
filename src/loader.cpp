@@ -29,6 +29,7 @@
 
 void AddSC_racial_traits_npc();
 void AddSC_tofu_racials();
+void AddSC_tofu_path_advisor();
 
 // The loader name is "Add" + the module folder name with "-" replaced by "_" + "Scripts" (modules/CMakeLists.txt).
 // This module must live in a folder named wow-tofuworld-racial-trait-swap.
@@ -36,4 +37,5 @@ void Addmod_racial_trait_swapScripts()
 {
     AddSC_racial_traits_npc();
     AddSC_tofu_racials();
+    AddSC_tofu_path_advisor();
 }

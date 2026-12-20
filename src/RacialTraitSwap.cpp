@@ -31,10 +31,12 @@
  * Tofu Worldview fork (2026-12-20): the greeting offers two swaps, racial traits (cultural background) and base
  * attributes (physical training, TofuRacials::DoStatSwap; shown only with core patch 0009's Tofu.Players.LevelStatsHook
  * = 1); a commit re-opens the race's page instead of closing.
+ * Tofu Worldview fork (2026-12-20): the greeting also offers the path advisor (TofuPathAdvisor.cpp) for level 80 PvE
+ * and PvP; options sent with TofuPathAdvisor::GOSSIP_SENDER_ADVISOR go to TofuPathAdvisor::HandleSelect.
  *
  * Gossip actions: 12 greeting; 11 racial race list; 1 to 10 racial race pages, with their commits 112, 212, 31, 41,
  * 51, 61, 71, 81, 91, 101; 13 base attribute race list; 1300 + race a base attribute page; 1400 + race its commit;
- * 1111 close.
+ * 1111 close; 14 path advisor domain choice.
  */
 
 #include "Chat.h"
@@ -51,6 +53,7 @@
 #include "SpellMgr.h"
 #include "WorldSession.h"
 #include "TofuRacials.h"
+#include "TofuPathAdvisor.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -379,6 +382,13 @@ namespace
     constexpr uint32 ACTION_STAT_PAGE = 1300;   // + race
     constexpr uint32 ACTION_STAT_COMMIT = 1400; // + race
     constexpr uint32 ACTION_CLOSE = 1111;
+    constexpr uint32 ACTION_PATH = 14;
+
+    constexpr uint32 TOFU_TEXT_PATH = 900090;
+    constexpr uint32 TOFU_TEXT_PATH_EVALUATION = 900091;
+
+    // Swirl's advisor pages: Back returns to the domain choice; retraining opens her own race lists.
+    TofuPathAdvisor::Voice const SWIRL_VOICE = { TOFU_TEXT_PATH_EVALUATION, ACTION_PATH, ACTION_CLOSE, ACTION_STAT_LIST, ACTION_RACIAL_LIST };
 
     constexpr uint32 TOFU_TEXT_RACIAL_LIST = 900087;
     constexpr uint32 TOFU_TEXT_STAT_LIST = 900088;
@@ -469,8 +479,11 @@ public:
         return OnGossipSelect(player, creature, 0, ACTION_GREETING);
     }
 
-    bool OnGossipSelect(Player* player, Creature* creature, uint32 /*menuId*/, uint32 gossipListId) override
+    bool OnGossipSelect(Player* player, Creature* creature, uint32 sender, uint32 gossipListId) override
     {
+        if (sender == TofuPathAdvisor::GOSSIP_SENDER_ADVISOR)
+            return TofuPathAdvisor::HandleSelect(player, creature, gossipListId, SWIRL_VOICE);
+
         int32 const RTS1 = sConfigMgr->GetOption<int32>("Racial.Traits.Swap.Gold", 100);
 
         char const* localizedExit = {};
@@ -836,8 +849,17 @@ public:
                 AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Racial traits: change my cultural background", GOSSIP_SENDER_MAIN, ACTION_RACIAL_LIST);
                 if (TofuRacials::BaseAttributesEnabled())
                     AddGossipItemFor(player, GOSSIP_ICON_TRAINER, "Base attributes: change my physical training", GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
+                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Evaluate my path", GOSSIP_SENDER_MAIN, ACTION_PATH);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
                 SendGossipMenuFor(player, 98888, creature->GetGUID());
+                break;
+
+            case ACTION_PATH:
+                AddGossipItemFor(player, GOSSIP_ICON_BATTLE, "Dungeons and raids (PvE)", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, TofuPathAdvisor::DOMAIN_PVE);
+                AddGossipItemFor(player, GOSSIP_ICON_BATTLE, "Battlegrounds and arenas (PvP)", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, TofuPathAdvisor::DOMAIN_PVP);
+                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_GREETING);
+                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
+                SendGossipMenuFor(player, TOFU_TEXT_PATH, creature->GetGUID());
                 break;
 
             case ACTION_STAT_LIST:
