@@ -33,7 +33,6 @@ namespace TofuPathAdvisor
     {
         uint32 evaluationText;   // npc_text of the evaluation page
         uint32 backAction;       // GOSSIP_SENDER_MAIN action of the NPC's page that Back returns to
-        uint32 closeAction;      // GOSSIP_SENDER_MAIN action that closes the NPC's menu
         uint32 statRetrainAction;   // GOSSIP_SENDER_MAIN action that opens base attribute retraining, 0 when this NPC cannot retrain
         uint32 racialRetrainAction; // the same for racial traits
     };

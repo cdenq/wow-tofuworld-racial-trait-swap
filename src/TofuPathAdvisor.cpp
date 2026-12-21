@@ -212,7 +212,7 @@ namespace
             case RACE_ORC:           return "Orc";
             case RACE_DWARF:         return "Dwarf";
             case RACE_NIGHTELF:      return "Night Elf";
-            case RACE_UNDEAD_PLAYER: return "Forsaken";
+            case RACE_UNDEAD_PLAYER: return "Undead";
             case RACE_TAUREN:        return "Tauren";
             case RACE_GNOME:         return "Gnome";
             case RACE_TROLL:         return "Troll";
@@ -446,7 +446,7 @@ namespace
     }
 
     // One line for base attributes or racial traits; a further line offers retraining when it is not the best.
-    void AddFitLines(Player* player, char const* what, uint8 current, std::vector<std::vector<uint8>> const& tiers, uint32 retrainAction, uint32 pageAction, char const* retrainText)
+    void AddFitLines(Player* player, char const* what, uint8 current, std::vector<std::vector<uint8>> const& tiers, uint32 retrainAction, uint32 pageAction, GossipOptionIcon retrainIcon, char const* retrainText)
     {
         if (tiers.empty())
         {
@@ -473,16 +473,17 @@ namespace
         if (TierOf(tiers, current) != 0)
         {
             if (retrainAction)
-                AddGossipItemFor(player, GOSSIP_ICON_TRAINER, retrainText, GOSSIP_SENDER_MAIN, retrainAction);
+                AddGossipItemFor(player, retrainIcon, retrainText, GOSSIP_SENDER_MAIN, retrainAction);
             else
                 AddGossipItemFor(player, GOSSIP_ICON_DOT, "Swirl can change it for you, free of charge.", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, pageAction);
         }
     }
 
-    void AddBackAndExit(Player* player, TofuPathAdvisor::Voice const& voice)
+    // Added last on every page. The client selects a page's only option by itself unless it has the plain chat icon, which would skip the page text, so a lone Back uses that icon.
+    void AddBack(Player* player, uint32 backAction)
     {
-        AddGossipItemFor(player, GOSSIP_ICON_TALK, "[BACK]", GOSSIP_SENDER_MAIN, voice.backAction);
-        AddGossipItemFor(player, GOSSIP_ICON_TALK, "[EXIT]", GOSSIP_SENDER_MAIN, voice.closeAction);
+        bool const alone = player->PlayerTalkClass->GetGossipMenu().Empty();
+        AddGossipItemFor(player, alone ? GOSSIP_ICON_CHAT : GOSSIP_ICON_TALK, "Back", GOSSIP_SENDER_MAIN, backAction);
     }
 
     // "A", "A and B".
@@ -516,11 +517,11 @@ namespace
             AddGossipItemFor(player, GOSSIP_ICON_DOT, row.advisorLine, TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, pageAction);
 
         if (TofuRacials::BaseAttributesEnabled())
-            AddFitLines(player, "Physical training", TofuRacials::CurrentStatRace(player), row.baseTiers, voice.statRetrainAction, pageAction, "Retrain my body.");
-        AddFitLines(player, "Cultural background", TofuRacials::CurrentRacialRace(player), row.racialTiers, voice.racialRetrainAction, pageAction, "Change my cultural background.");
+            AddFitLines(player, "Physical training", TofuRacials::CurrentStatRace(player), row.baseTiers, voice.statRetrainAction, pageAction, GOSSIP_ICON_BATTLE, "Retrain my body.");
+        AddFitLines(player, "Cultural background", TofuRacials::CurrentRacialRace(player), row.racialTiers, voice.racialRetrainAction, pageAction, GOSSIP_ICON_TRAINER, "Change my cultural background.");
 
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, "I walk a different path.", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, ACTION_PICKER + row.domain);
-        AddBackAndExit(player, voice);
+        AddBack(player, voice.backAction);
         SendGossipMenuFor(player, voice.evaluationText, creature->GetGUID());
     }
 
@@ -532,19 +533,19 @@ namespace
         {
             if (row.domain != domain || row.classId != player->getClass())
                 continue;
-            if (shown++ >= GOSSIP_MAX_MENU_ITEMS - 3)
+            if (shown++ >= GOSSIP_MAX_MENU_ITEMS - 1)
                 break;
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, row.label, TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, ACTION_ROW + row.id);
         }
 
         if (!shown)
         {
-            AddBackAndExit(player, voice);
+            AddBack(player, voice.backAction);
             SendGossipMenuFor(player, TOFU_TEXT_NO_NOTES, creature->GetGUID());
             return;
         }
 
-        AddBackAndExit(player, voice);
+        AddBack(player, voice.backAction);
         SendGossipMenuFor(player, TOFU_TEXT_PICKER, creature->GetGUID());
     }
 
@@ -560,7 +561,7 @@ namespace
             return false;
 
         ClearGossipMenuFor(player);
-        AddBackAndExit(player, voice);
+        AddBack(player, voice.backAction);
         SendGossipMenuFor(player, text, creature->GetGUID());
         return true;
     }
@@ -578,7 +579,7 @@ namespace TofuPathAdvisor
         {
             ClearGossipMenuFor(player);
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, "I walk a different path.", GOSSIP_SENDER_ADVISOR, ACTION_PICKER + domain);
-            AddBackAndExit(player, voice);
+            AddBack(player, voice.backAction);
             SendGossipMenuFor(player, TOFU_TEXT_NO_NOTES, creature->GetGUID());
             return;
         }
@@ -617,7 +618,6 @@ namespace
     constexpr uint32 BISS_ACTION_XP_ON = GOSSIP_ACTION_INFO_DEF + 2;
     constexpr uint32 BISS_ACTION_GREETING = 2001;
     constexpr uint32 BISS_ACTION_EVALUATE = 2002;
-    constexpr uint32 BISS_ACTION_CLOSE = 2003;
     constexpr uint32 BISS_TEXT_EVALUATION = 900092;
     constexpr uint32 BISS_TEXT_BEYOND = 900096;
     constexpr uint8 BISS_MAX_LEVEL = 19;
@@ -634,7 +634,7 @@ namespace
         return false;
     }
 
-    TofuPathAdvisor::Voice const BISS_VOICE = { BISS_TEXT_EVALUATION, BISS_ACTION_GREETING, BISS_ACTION_CLOSE, 0, 0 };
+    TofuPathAdvisor::Voice const BISS_VOICE = { BISS_TEXT_EVALUATION, BISS_ACTION_GREETING, 0, 0 };
 }
 
 class npc_tofu_biss : public CreatureScript
@@ -684,8 +684,7 @@ public:
             case BISS_ACTION_EVALUATE:
                 if (player->GetLevel() > BISS_MAX_LEVEL)
                 {
-                    AddGossipItemFor(player, GOSSIP_ICON_TALK, "[BACK]", GOSSIP_SENDER_MAIN, BISS_ACTION_GREETING);
-                    AddGossipItemFor(player, GOSSIP_ICON_TALK, "[EXIT]", GOSSIP_SENDER_MAIN, BISS_ACTION_CLOSE);
+                    AddBack(player, BISS_ACTION_GREETING);
                     SendGossipMenuFor(player, BISS_TEXT_BEYOND, creature->GetGUID());
                 }
                 else

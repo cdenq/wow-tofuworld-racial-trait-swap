@@ -36,7 +36,7 @@
  *
  * Gossip actions: 12 greeting; 11 racial race list; 1 to 10 racial race pages, with their commits 112, 212, 31, 41,
  * 51, 61, 71, 81, 91, 101; 13 base attribute race list; 1300 + race a base attribute page; 1400 + race its commit;
- * 1111 close; 14 path advisor domain choice.
+ * 14 path advisor domain choice.
  */
 
 #include "Chat.h"
@@ -45,12 +45,14 @@
 #include "GameEventMgr.h"
 #include "Item.h"
 #include "ItemEnchantmentMgr.h"
+#include "NPCHandler.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "WorldPacket.h"
 #include "WorldSession.h"
 #include "TofuRacials.h"
 #include "TofuPathAdvisor.h"
@@ -59,25 +61,16 @@
 #include <vector>
 
 
-#define LOCALE_EXIT_0 "[EXIT]"
-#define LOCALE_EXIT_1 "[출구]"
-#define LOCALE_EXIT_2 "[SORTIR]"
-#define LOCALE_EXIT_3 "[AUSFAHRT]"
-#define LOCALE_EXIT_4 "[出口]"
-#define LOCALE_EXIT_5 "[出口]"
-#define LOCALE_EXIT_6 "[SALIDA]"
-#define LOCALE_EXIT_7 "[SALIDA]"
-#define LOCALE_EXIT_8 "[ВЫХОД]"
 
-#define LOCALE_BACK_0 "[BACK]"
-#define LOCALE_BACK_1 "[출구]"
-#define LOCALE_BACK_2 "[RETOUR]"
-#define LOCALE_BACK_3 "[ZURÜCK]"
-#define LOCALE_BACK_4 "[背部]"
-#define LOCALE_BACK_5 "[背部]"
-#define LOCALE_BACK_6 "[ESPALDA]"
-#define LOCALE_BACK_7 "[ESPALDA]"
-#define LOCALE_BACK_8 "[НАЗАД]"
+#define LOCALE_BACK_0 "Back"
+#define LOCALE_BACK_1 "뒤로"
+#define LOCALE_BACK_2 "Retour"
+#define LOCALE_BACK_3 "Zurück"
+#define LOCALE_BACK_4 "返回"
+#define LOCALE_BACK_5 "返回"
+#define LOCALE_BACK_6 "Volver"
+#define LOCALE_BACK_7 "Volver"
+#define LOCALE_BACK_8 "Назад"
 
 #define LOCALE_GOLD_0 " Gold."
 #define LOCALE_GOLD_1 " 골드."
@@ -381,17 +374,19 @@ namespace
     constexpr uint32 ACTION_STAT_LIST = 13;
     constexpr uint32 ACTION_STAT_PAGE = 1300;   // + race
     constexpr uint32 ACTION_STAT_COMMIT = 1400; // + race
-    constexpr uint32 ACTION_CLOSE = 1111;
     constexpr uint32 ACTION_PATH = 14;
 
     constexpr uint32 TOFU_TEXT_PATH = 900090;
     constexpr uint32 TOFU_TEXT_PATH_EVALUATION = 900091;
 
     // Swirl's advisor pages: Back returns to the domain choice; retraining opens her own race lists.
-    TofuPathAdvisor::Voice const SWIRL_VOICE = { TOFU_TEXT_PATH_EVALUATION, ACTION_PATH, ACTION_CLOSE, ACTION_STAT_LIST, ACTION_RACIAL_LIST };
+    TofuPathAdvisor::Voice const SWIRL_VOICE = { TOFU_TEXT_PATH_EVALUATION, ACTION_PATH, ACTION_STAT_LIST, ACTION_RACIAL_LIST };
 
+    // Client-only text IDs: the page text names the character's current race, so SendNpcText pushes it before each menu. They must have no npc_text row.
     constexpr uint32 TOFU_TEXT_RACIAL_LIST = 900087;
     constexpr uint32 TOFU_TEXT_STAT_LIST = 900088;
+    constexpr char const* RACIAL_LIST_TEXT = "Every people passes its gifts to those raised in its ways. Choose the culture whose traditions you will carry, and its racial traits become yours. Your form and your homeland stay as they are.$B$BCurrent traits: ";
+    constexpr char const* STAT_LIST_TEXT = "A body is shaped by how it is trained. Train as the Tauren do and you grow as strong as one; train as the Gnomes do and your mind grows as quick. Choose whose training you will follow. Your form and your racial traits stay as they are.$B$BCurrent base attributes: ";
     constexpr uint32 TOFU_TEXT_STAT_PAGE = 900089;
 
     // Swirl's race lists, in menu order.
@@ -410,7 +405,7 @@ namespace
             case RACE_ORC:           return "Orc";
             case RACE_DWARF:         return "Dwarf";
             case RACE_NIGHTELF:      return "Night Elf";
-            case RACE_UNDEAD_PLAYER: return "Forsaken";
+            case RACE_UNDEAD_PLAYER: return "Undead";
             case RACE_TAUREN:        return "Tauren";
             case RACE_GNOME:         return "Gnome";
             case RACE_TROLL:         return "Troll";
@@ -437,6 +432,26 @@ namespace
             case RACE_UNDEAD_PLAYER: return 10;
             default:                 return ACTION_RACIAL_LIST;
         }
+    }
+
+    // Overwrites the client's cached copy of textId with the given text (same packet layout as WorldSession::HandleNpcTextQueryOpcode).
+    void SendNpcText(Player* player, uint32 textId, std::string const& text)
+    {
+        WorldPacket data(SMSG_NPC_TEXT_UPDATE, 100 + text.size() * 2 * MAX_GOSSIP_TEXT_OPTIONS);
+        data << textId;
+        for (uint8 i = 0; i < MAX_GOSSIP_TEXT_OPTIONS; ++i)
+        {
+            data << float(i == 0 ? 1.0f : 0.0f); // probability: always the first variant
+            data << text;                        // male text
+            data << text;                        // female text
+            data << uint32(0);                   // language: universal
+            for (uint8 j = 0; j < MAX_GOSSIP_TEXT_EMOTES; ++j)
+            {
+                data << uint32(0); // emote delay
+                data << uint32(0); // emote
+            }
+        }
+        player->GetSession()->SendPacket(&data);
     }
 
     std::string Signed(int32 value)
@@ -486,7 +501,6 @@ public:
 
         int32 const RTS1 = sConfigMgr->GetOption<int32>("Racial.Traits.Swap.Gold", 100);
 
-        char const* localizedExit = {};
         char const* localizedBack = {};
         char const* localizedGold = {};
         char const* localizedBES = {};
@@ -503,48 +517,39 @@ public:
         switch (player->GetSession()->GetSessionDbcLocale())
         {
             case LOCALE_koKR:
-                localizedExit = LOCALE_EXIT_1;
                 localizedBack = LOCALE_BACK_1;
                 localizedGold = LOCALE_GOLD_1;
                 break;
             case LOCALE_frFR:
-                localizedExit = LOCALE_EXIT_2;
                 localizedBack = LOCALE_BACK_2;
                 localizedGold = LOCALE_GOLD_2;
                 break;
             case LOCALE_deDE:
-                localizedExit = LOCALE_EXIT_3;
                 localizedBack = LOCALE_BACK_3;
                 localizedGold = LOCALE_GOLD_3;
                 break;
             case LOCALE_zhCN:
-                localizedExit = LOCALE_EXIT_4;
                 localizedBack = LOCALE_BACK_4;
                 localizedGold = LOCALE_GOLD_4;
                 break;
             case LOCALE_zhTW:
-                localizedExit = LOCALE_EXIT_5;
                 localizedBack = LOCALE_BACK_5;
                 localizedGold = LOCALE_GOLD_5;
                 break;
             case LOCALE_esES:
-                localizedExit = LOCALE_EXIT_6;
                 localizedBack = LOCALE_BACK_6;
                 localizedGold = LOCALE_GOLD_6;
                 break;
             case LOCALE_esMX:
-                localizedExit = LOCALE_EXIT_7;
                 localizedBack = LOCALE_BACK_7;
                 localizedGold = LOCALE_GOLD_7;
                 break;
             case LOCALE_ruRU:
-                localizedExit = LOCALE_EXIT_8;
                 localizedBack = LOCALE_BACK_8;
                 localizedGold = LOCALE_GOLD_8;
                 break;
             case LOCALE_enUS:
             default:
-                localizedExit = LOCALE_EXIT_0;
                 localizedBack = LOCALE_BACK_0;
                 localizedGold = LOCALE_GOLD_0;
         }
@@ -846,11 +851,10 @@ public:
         switch (gossipListId)
         {
             case ACTION_GREETING:
-                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Racial traits: change my cultural background", GOSSIP_SENDER_MAIN, ACTION_RACIAL_LIST);
+                AddGossipItemFor(player, GOSSIP_ICON_TRAINER, "What other racials are there?", GOSSIP_SENDER_MAIN, ACTION_RACIAL_LIST);
                 if (TofuRacials::BaseAttributesEnabled())
-                    AddGossipItemFor(player, GOSSIP_ICON_TRAINER, "Base attributes: change my physical training", GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
-                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Evaluate my path", GOSSIP_SENDER_MAIN, ACTION_PATH);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
+                    AddGossipItemFor(player, GOSSIP_ICON_BATTLE, "I wish to retrain my base attributes.", GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
+                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Thoughts on my build?", GOSSIP_SENDER_MAIN, ACTION_PATH);
                 SendGossipMenuFor(player, 98888, creature->GetGUID());
                 break;
 
@@ -858,7 +862,6 @@ public:
                 AddGossipItemFor(player, GOSSIP_ICON_BATTLE, "Dungeons and raids (PvE)", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, TofuPathAdvisor::DOMAIN_PVE);
                 AddGossipItemFor(player, GOSSIP_ICON_BATTLE, "Battlegrounds and arenas (PvP)", TofuPathAdvisor::GOSSIP_SENDER_ADVISOR, TofuPathAdvisor::DOMAIN_PVP);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_GREETING);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
                 SendGossipMenuFor(player, TOFU_TEXT_PATH, creature->GetGUID());
                 break;
 
@@ -868,18 +871,16 @@ public:
                     CloseGossipMenuFor(player);
                     break;
                 }
-                AddGossipItemFor(player, GOSSIP_ICON_DOT, std::string("Your base attributes: ") + RaceName(TofuRacials::CurrentStatRace(player)), GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
                 for (uint8 race : TOFU_MENU_RACES)
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, raceLabel(race), GOSSIP_SENDER_MAIN, ACTION_STAT_PAGE + race);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_GREETING);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
+                SendNpcText(player, TOFU_TEXT_STAT_LIST, std::string(STAT_LIST_TEXT) + RaceName(TofuRacials::CurrentStatRace(player)));
                 SendGossipMenuFor(player, TOFU_TEXT_STAT_LIST, creature->GetGUID());
                 break;
 
             case 11:
                 if (player)
                 {
-                    AddGossipItemFor(player, GOSSIP_ICON_DOT, std::string("Your racial traits: ") + RaceName(TofuRacials::CurrentRacialRace(player)), GOSSIP_SENDER_MAIN, ACTION_RACIAL_LIST);
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageBE.str(), GOSSIP_SENDER_MAIN, 1); // Blood Elf Selection
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageDR.str(), GOSSIP_SENDER_MAIN, 2); // Draenei Selection
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageDW.str(), GOSSIP_SENDER_MAIN, 3); // Dwarves Selection
@@ -891,20 +892,15 @@ public:
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageTR.str(), GOSSIP_SENDER_MAIN, 9); // Troll Selection
                     AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, messageUN.str(), GOSSIP_SENDER_MAIN, 10); // Undead
                     AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_GREETING);
-                    AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
+                    SendNpcText(player, TOFU_TEXT_RACIAL_LIST, std::string(RACIAL_LIST_TEXT) + RaceName(TofuRacials::CurrentRacialRace(player)));
                     SendGossipMenuFor(player, TOFU_TEXT_RACIAL_LIST, creature->GetGUID());
                 }
-                break;
-
-            case 1111: // close
-                CloseGossipMenuFor(player);
                 break;
 
             case 1: // Blood Elf Selection
                 AddSwapPreview(player, RACE_BLOODELF, 1);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Pride of the Blood Elves", GOSSIP_SENDER_MAIN, 112);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988881, creature->GetGUID());
                 break;
 
@@ -916,7 +912,6 @@ public:
                 AddSwapPreview(player, RACE_DRAENEI, 2);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Light of the Draenei", GOSSIP_SENDER_MAIN, 212);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988882, creature->GetGUID());
                 break;
 
@@ -928,7 +923,6 @@ public:
                 AddSwapPreview(player, RACE_DWARF, 3);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Iron Will of the Dwarves", GOSSIP_SENDER_MAIN, 31);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988883, creature->GetGUID());
                 break;
 
@@ -940,7 +934,6 @@ public:
                 AddSwapPreview(player, RACE_GNOME, 4);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Technological Might of the Gnomes", GOSSIP_SENDER_MAIN, 41);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988884, creature->GetGUID());
                 break;
 
@@ -952,7 +945,6 @@ public:
                 AddSwapPreview(player, RACE_HUMAN, 5);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Human Spirit", GOSSIP_SENDER_MAIN, 51);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988885, creature->GetGUID());
                 break;
 
@@ -964,7 +956,6 @@ public:
                 AddSwapPreview(player, RACE_NIGHTELF, 6);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Ancient Night Elves", GOSSIP_SENDER_MAIN, 61);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988886, creature->GetGUID());
                 break;
 
@@ -976,7 +967,6 @@ public:
                 AddSwapPreview(player, RACE_ORC, 7);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Strength of the Orc", GOSSIP_SENDER_MAIN, 71);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988887, creature->GetGUID());
                 break;
 
@@ -988,7 +978,6 @@ public:
                 AddSwapPreview(player, RACE_TAUREN, 8);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Endurance of the Taurens", GOSSIP_SENDER_MAIN, 81);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988888, creature->GetGUID());
                 break;
 
@@ -1000,7 +989,6 @@ public:
                 AddSwapPreview(player, RACE_TROLL, 9);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Vodoo of the Trolls", GOSSIP_SENDER_MAIN, 91);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988889, creature->GetGUID());
                 break;
 
@@ -1012,7 +1000,6 @@ public:
                 AddSwapPreview(player, RACE_UNDEAD_PLAYER, 10);
                 AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Will of the Forsaken", GOSSIP_SENDER_MAIN, 101);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
-                AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, 1111);
                 SendGossipMenuFor(player, 988880, creature->GetGUID());
                 break;
 
@@ -1030,7 +1017,6 @@ public:
                     if (TofuRacials::CurrentStatRace(player) != race)
                         AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, std::string("Train as the ") + RaceName(race), GOSSIP_SENDER_MAIN, ACTION_STAT_COMMIT + race);
                     AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
-                    AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedExit, GOSSIP_SENDER_MAIN, ACTION_CLOSE);
                     SendGossipMenuFor(player, TOFU_TEXT_STAT_PAGE, creature->GetGUID());
                 }
                 else if (gossipListId > ACTION_STAT_COMMIT && IsMenuRace(gossipListId - ACTION_STAT_COMMIT))
