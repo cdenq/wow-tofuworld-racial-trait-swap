@@ -9,6 +9,7 @@
 #define TOFU_RACIALS_H
 
 #include "Define.h"
+#include <string>
 #include <vector>
 
 class Player;
@@ -28,6 +29,10 @@ namespace TofuRacials
     // Charges goldCost gold, records race as the character's base attribute choice (or clears it when race is the
     // character's own race), and changes the character's white base stats to that race's (player_race_stats).
     void DoStatSwap(Player* player, uint8 race, int32 goldCost);
+
+    // The spellbook icon path of a spell (SpellIcon.dbc, read once from the server's dbc folder), for example
+    // "Interface\\Icons\\Spell_Shadow_Teleport"; empty when the spell or its icon is unknown.
+    std::string SpellIconPath(uint32 spellId);
 
     // True when core patch 0009's level stats hook is on (Tofu.Players.LevelStatsHook = 1); base attribute swaps need it.
     bool BaseAttributesEnabled();

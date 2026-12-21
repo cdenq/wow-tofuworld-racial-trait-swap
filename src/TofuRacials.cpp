@@ -27,13 +27,16 @@
 #include "Chat.h"
 #include "Config.h"
 #include "Creature.h"
+#include "DBCStore.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Log.h"
 #include "Player.h"
+#include "World.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
 #include <algorithm>
@@ -441,6 +444,41 @@ bool TofuRacials::BaseAttributesEnabled()
 uint8 TofuRacials::CurrentStatRace(Player const* player)
 {
     return player ? EffectiveStatRace(player) : 0;
+}
+
+namespace
+{
+#pragma pack(push, 1)
+    // SpellIcon.dbc: ID, TextureFilename. The core does not load this file.
+    struct TofuSpellIconEntry
+    {
+        uint32 ID;
+        char const* path;
+    };
+#pragma pack(pop)
+
+    DBCStorage<TofuSpellIconEntry>& SpellIconStore()
+    {
+        static DBCStorage<TofuSpellIconEntry> store("ns");
+        static std::once_flag loaded;
+        std::call_once(loaded, []()
+        {
+            std::string const file = sWorld->GetDataPath() + "dbc/SpellIcon.dbc";
+            if (!store.Load(file.c_str()))
+                LOG_ERROR("module", "TofuRacials: could not read {}; Swirl shows racials without icons.", file);
+        });
+        return store;
+    }
+}
+
+std::string TofuRacials::SpellIconPath(uint32 spellId)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info || !info->SpellIconID)
+        return {};
+
+    TofuSpellIconEntry const* entry = SpellIconStore().LookupEntry(info->SpellIconID);
+    return entry && entry->path ? std::string(entry->path) : std::string();
 }
 
 int32 TofuRacials::RaceStatModifier(uint8 race, uint8 stat)

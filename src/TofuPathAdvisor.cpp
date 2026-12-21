@@ -479,11 +479,10 @@ namespace
         }
     }
 
-    // Added last on every page. The client selects a page's only option by itself unless it has the plain chat icon, which would skip the page text, so a lone Back uses that icon.
+    // Added last on every page, with the plain chat icon like every Back on GM Island. That icon also keeps the client from selecting a lone Back by itself, which would skip the page text.
     void AddBack(Player* player, uint32 backAction)
     {
-        bool const alone = player->PlayerTalkClass->GetGossipMenu().Empty();
-        AddGossipItemFor(player, alone ? GOSSIP_ICON_CHAT : GOSSIP_ICON_TALK, "Back", GOSSIP_SENDER_MAIN, backAction);
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Back", GOSSIP_SENDER_MAIN, backAction);
     }
 
     // "A", "A and B".
