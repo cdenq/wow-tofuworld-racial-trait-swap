@@ -899,7 +899,7 @@ public:
 
             case 1: // Blood Elf Selection
                 AddSwapPreview(player, RACE_BLOODELF, 1);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Pride of the Blood Elves", GOSSIP_SENDER_MAIN, 112);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Pride of the Blood Elves.", GOSSIP_SENDER_MAIN, 112);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988881, creature->GetGUID());
                 break;
@@ -910,7 +910,7 @@ public:
 
             case 2: // Draenei Selection
                 AddSwapPreview(player, RACE_DRAENEI, 2);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Light of the Draenei", GOSSIP_SENDER_MAIN, 212);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Light of the Draenei.", GOSSIP_SENDER_MAIN, 212);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988882, creature->GetGUID());
                 break;
@@ -921,7 +921,7 @@ public:
 
             case 3: // Dwarves Selection
                 AddSwapPreview(player, RACE_DWARF, 3);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Iron Will of the Dwarves", GOSSIP_SENDER_MAIN, 31);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Iron Will of the Dwarves.", GOSSIP_SENDER_MAIN, 31);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988883, creature->GetGUID());
                 break;
@@ -932,7 +932,7 @@ public:
 
             case 4: // Gnome Selection
                 AddSwapPreview(player, RACE_GNOME, 4);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Technological Might of the Gnomes", GOSSIP_SENDER_MAIN, 41);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Technological Might of the Gnomes.", GOSSIP_SENDER_MAIN, 41);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988884, creature->GetGUID());
                 break;
@@ -943,7 +943,7 @@ public:
 
             case 5: // Human Selection
                 AddSwapPreview(player, RACE_HUMAN, 5);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Human Spirit", GOSSIP_SENDER_MAIN, 51);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Human Spirit.", GOSSIP_SENDER_MAIN, 51);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988885, creature->GetGUID());
                 break;
@@ -954,7 +954,7 @@ public:
 
             case 6: // Night Elf Selection
                 AddSwapPreview(player, RACE_NIGHTELF, 6);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Ancient Night Elves", GOSSIP_SENDER_MAIN, 61);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Ancient Night Elves.", GOSSIP_SENDER_MAIN, 61);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988886, creature->GetGUID());
                 break;
@@ -965,7 +965,7 @@ public:
 
             case 7: // Orc Selection
                 AddSwapPreview(player, RACE_ORC, 7);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Strength of the Orc", GOSSIP_SENDER_MAIN, 71);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Strength of the Orcs.", GOSSIP_SENDER_MAIN, 71);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988887, creature->GetGUID());
                 break;
@@ -976,7 +976,7 @@ public:
 
             case 8: // Tauren Selection
                 AddSwapPreview(player, RACE_TAUREN, 8);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Endurance of the Taurens", GOSSIP_SENDER_MAIN, 81);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Endurance of the Tauren.", GOSSIP_SENDER_MAIN, 81);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988888, creature->GetGUID());
                 break;
@@ -987,7 +987,7 @@ public:
 
             case 9: // Troll Selection
                 AddSwapPreview(player, RACE_TROLL, 9);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Vodoo of the Trolls", GOSSIP_SENDER_MAIN, 91);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Voodoo of the Trolls.", GOSSIP_SENDER_MAIN, 91);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988889, creature->GetGUID());
                 break;
@@ -998,7 +998,7 @@ public:
 
             case 10: // Undead Selection
                 AddSwapPreview(player, RACE_UNDEAD_PLAYER, 10);
-                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Will of the Forsaken", GOSSIP_SENDER_MAIN, 101);
+                AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "Commit to the Will of the Forsaken.", GOSSIP_SENDER_MAIN, 101);
                 AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, 11);
                 SendGossipMenuFor(player, 988880, creature->GetGUID());
                 break;
@@ -1015,7 +1015,7 @@ public:
                     uint8 const race = uint8(gossipListId - ACTION_STAT_PAGE);
                     AddStatPreview(player, race, gossipListId);
                     if (TofuRacials::CurrentStatRace(player) != race)
-                        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, std::string("Train as the ") + RaceName(race), GOSSIP_SENDER_MAIN, ACTION_STAT_COMMIT + race);
+                        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, std::string("Train as the ") + RaceName(race) + ".", GOSSIP_SENDER_MAIN, ACTION_STAT_COMMIT + race);
                     AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
                     SendGossipMenuFor(player, TOFU_TEXT_STAT_PAGE, creature->GetGUID());
                 }
