@@ -30,7 +30,8 @@
  * choice and learns the racial variants for the character's class from SkillLineAbility (see TofuRacials.cpp).
  * Tofu Worldview fork (2026-12-20): the greeting offers two swaps, racial traits (cultural background) and base
  * attributes (physical training, TofuRacials::DoStatSwap; shown only with core patch 0009's Tofu.Players.LevelStatsHook
- * = 1); a commit re-opens the race's page instead of closing.
+ * = 1); a racial commit re-opens the race's page instead of closing, and a base attribute commit returns to the base
+ * attribute list.
  * Tofu Worldview fork (2026-12-20): the greeting also offers the path advisor (TofuPathAdvisor.cpp) for level 80 PvE
  * and PvP; options sent with TofuPathAdvisor::GOSSIP_SENDER_ADVISOR go to TofuPathAdvisor::HandleSelect.
  *
@@ -459,14 +460,39 @@ namespace
         return (value > 0 ? "+" : "") + std::to_string(value);
     }
 
-    // One line per base attribute: the race modifier now and after training as this race (green up, red down); each line re-opens the page.
-    void AddStatPreview(Player* player, uint8 race, uint32 pageAction)
+    // A race's people in the base attribute commit line ("the training of the Blood Elves").
+    char const* RacePlural(uint8 race)
+    {
+        switch (race)
+        {
+            case RACE_HUMAN:         return "Humans";
+            case RACE_ORC:           return "Orcs";
+            case RACE_DWARF:         return "Dwarves";
+            case RACE_NIGHTELF:      return "Night Elves";
+            case RACE_UNDEAD_PLAYER: return "Forsaken";
+            case RACE_TAUREN:        return "Tauren";
+            case RACE_GNOME:         return "Gnomes";
+            case RACE_TROLL:         return "Trolls";
+            case RACE_BLOODELF:      return "Blood Elves";
+            case RACE_DRAENEI:       return "Draenei";
+            default:                 return "Unknown";
+        }
+    }
+
+    // A base attribute race page: the commit row first (gold wheel; when the character already trains as this race, a chat line instead),
+    // then one chat line per base attribute with the stat's scroll buff icon and its race modifier now and after (green up, red down,
+    // default color unchanged). The chat lines re-open the same page, so clicking them changes nothing.
+    void AddStatPreview(Player* player, uint8 race, uint32 pageAction, uint32 commitAction)
     {
         static char const* const statNames[MAX_STATS] = { "Strength", "Agility", "Stamina", "Intellect", "Spirit" };
+        // Icons of the Scroll of <stat> VIII buffs (spells 58449, 58451, 48102, 48100, 48104).
+        static char const* const statIcons[MAX_STATS] = { "Spell_Nature_Strength", "Spell_Holy_BlessingOfAgility", "Spell_Nature_UnyeildingStamina", "Spell_Holy_MagicalSentry", "Spell_Shadow_BurningSpirit" };
 
         uint8 const current = TofuRacials::CurrentStatRace(player);
         if (current == race)
-            AddGossipItemFor(player, GOSSIP_ICON_DOT, "You already have these base attributes.", GOSSIP_SENDER_MAIN, pageAction);
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, std::string("You already train as the ") + RacePlural(race) + ".", GOSSIP_SENDER_MAIN, pageAction);
+        else
+            AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, std::string("I commit to the training of the ") + RacePlural(race) + ".", GOSSIP_SENDER_MAIN, commitAction);
 
         for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
         {
@@ -477,7 +503,8 @@ namespace
                 line = "|cff006400" + line + "|r";
             else if (next < now)
                 line = "|cff8b0000" + line + "|r";
-            AddGossipItemFor(player, GOSSIP_ICON_DOT, line, GOSSIP_SENDER_MAIN, pageAction);
+            line = std::string("|TInterface\\Icons\\") + statIcons[i] + ":16|t " + line;
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, line, GOSSIP_SENDER_MAIN, pageAction);
         }
     }
 }
@@ -1013,9 +1040,7 @@ public:
                 else if (gossipListId > ACTION_STAT_PAGE && gossipListId < ACTION_STAT_COMMIT && IsMenuRace(gossipListId - ACTION_STAT_PAGE))
                 {
                     uint8 const race = uint8(gossipListId - ACTION_STAT_PAGE);
-                    AddStatPreview(player, race, gossipListId);
-                    if (TofuRacials::CurrentStatRace(player) != race)
-                        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, std::string("Train as the ") + RaceName(race) + ".", GOSSIP_SENDER_MAIN, ACTION_STAT_COMMIT + race);
+                    AddStatPreview(player, race, gossipListId, ACTION_STAT_COMMIT + race);
                     AddGossipItemFor(player, GOSSIP_ICON_TALK, localizedBack, GOSSIP_SENDER_MAIN, ACTION_STAT_LIST);
                     SendGossipMenuFor(player, TOFU_TEXT_STAT_PAGE, creature->GetGUID());
                 }
@@ -1023,7 +1048,7 @@ public:
                 {
                     uint8 const race = uint8(gossipListId - ACTION_STAT_COMMIT);
                     TofuRacials::DoStatSwap(player, race, RTS1);
-                    return OnGossipSelect(player, creature, 0, ACTION_STAT_PAGE + race); // stays open on the updated page
+                    return OnGossipSelect(player, creature, 0, ACTION_STAT_LIST); // back to the list, whose text names the new current race
                 }
                 break;
         }
