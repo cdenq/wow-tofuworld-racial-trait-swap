@@ -15,7 +15,8 @@
  * - A character that swapped before this fork (another race's racials saved, no row) is detected at its first login
  *   and its choice is stored.
  * - Custom spells: Arcane Torrent for druids (900001) energizes by form; Command (900002) puts a 5% damage aura
- *   (900003) on a Water Elemental, Shadowfiend, or Treant summoned by its owner.
+ *   (900003) on a Water Elemental, Shadowfiend, or Treant summoned by its owner. The permanent Water Elemental (Glyph of
+ *   Eternal Water) is a Pet, and Pet::AddToWorld fires OnPetAddToWorld, not OnCreatureAddWorld, so both hooks are used.
  * - Base attributes, a separate choice: a stat swap stores the chosen race in acore_characters.tofu_stat_swap (no row
  *   means the character's own race). The core builds base stats as class base plus the race's player_race_stats
  *   modifier; through core patch 0009's OnPlayerLevelStats hook (Tofu.Players.LevelStatsHook = 1) the module replaces
@@ -31,6 +32,7 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Log.h"
+#include "Pet.h"
 #include "Player.h"
 #include "World.h"
 #include "ScriptMgr.h"
@@ -346,6 +348,32 @@ namespace
         return bestRace;
     }
 
+    bool IsCommandSummon(uint32 entry)
+    {
+        switch (entry)
+        {
+            case TOFU_NPC_WATER_ELEMENTAL:
+            case TOFU_NPC_WATER_ELEMENTAL_GLYPHED:
+            case TOFU_NPC_SHADOWFIEND:
+            case TOFU_NPC_TREANT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // Gives a Command summon the 5% damage aura when its owner knows Command (900002), and takes it away when not.
+    void UpdateCommandBuff(Player* owner, Creature* summon)
+    {
+        if (!owner || !IsCommandSummon(summon->GetEntry()))
+            return;
+
+        if (!owner->HasSpell(SPELL_TOFU_COMMAND))
+            summon->RemoveAurasDueToSpell(SPELL_TOFU_COMMAND_BUFF);
+        else if (!summon->HasAura(SPELL_TOFU_COMMAND_BUFF))
+            owner->AddAura(SPELL_TOFU_COMMAND_BUFF, summon);
+    }
+
     // Makes the character's racial spells exactly the set for its effective race and its class.
     void EnforceRacials(Player* player)
     {
@@ -363,6 +391,11 @@ namespace
         for (uint32 spellId : desired)
             if (!player->HasSpell(spellId))
                 player->learnSpell(spellId, temporary, temporary);
+
+        // Summons already out follow the change. At login the pet loads before this runs, with the native racials the core just re-taught.
+        for (Unit* controlled : player->m_Controlled)
+            if (Creature* summon = controlled->ToCreature())
+                UpdateCommandBuff(player, summon);
     }
 }
 
@@ -546,7 +579,8 @@ public:
     }
 };
 
-// Command (900002) for mage, priest, and druid: their summons get a 5% damage done aura (900003).
+// Command (900002) for mage, priest, and druid: their summons get a 5% damage done aura (900003). Guardians (the temporary
+// Water Elemental, Shadowfiend, and Treants) come through here; pets come through TofuCommandPetScript.
 class TofuCommandSummonScript : public AllCreatureScript
 {
 public:
@@ -554,22 +588,20 @@ public:
 
     void OnCreatureAddWorld(Creature* creature) override
     {
-        switch (creature->GetEntry())
-        {
-            case TOFU_NPC_WATER_ELEMENTAL:
-            case TOFU_NPC_WATER_ELEMENTAL_GLYPHED:
-            case TOFU_NPC_SHADOWFIEND:
-            case TOFU_NPC_TREANT:
-                break;
-            default:
-                return;
-        }
+        if (IsCommandSummon(creature->GetEntry()))
+            UpdateCommandBuff(creature->GetCharmerOrOwnerPlayerOrPlayerItself(), creature);
+    }
+};
 
-        Player* owner = creature->GetCharmerOrOwnerPlayerOrPlayerItself();
-        if (!owner || !owner->HasAura(SPELL_TOFU_COMMAND))
-            return;
+// The permanent Water Elemental (37994) is a Pet: Pet::AddToWorld does not fire OnCreatureAddWorld.
+class TofuCommandPetScript : public PetScript
+{
+public:
+    TofuCommandPetScript() : PetScript("TofuCommandPetScript", { PETHOOK_ON_PET_ADD_TO_WORLD }) { }
 
-        owner->AddAura(SPELL_TOFU_COMMAND_BUFF, creature);
+    void OnPetAddToWorld(Pet* pet) override
+    {
+        UpdateCommandBuff(pet->GetOwner(), pet);
     }
 };
 
@@ -611,5 +643,6 @@ void AddSC_tofu_racials()
 {
     new TofuRacialsPlayerScript();
     new TofuCommandSummonScript();
+    new TofuCommandPetScript();
     RegisterSpellScript(spell_tofu_arcane_torrent_druid);
 }
