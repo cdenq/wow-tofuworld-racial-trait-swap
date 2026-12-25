@@ -41,6 +41,11 @@
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
+
+#if __has_include("JournalTofuIsland.h")
+#include "JournalTofuIsland.h"
+#define TOFU_HAS_JOURNAL_ISLAND
+#endif
 #include <algorithm>
 #include <map>
 #include <mutex>
@@ -417,8 +422,13 @@ void TofuRacials::DoSwap(Player* player, uint8 race, int32 goldCost)
     }
 
     player->CastSpell(player, SPELL_VISUAL_LEVEL_UP, true);
+    [[maybe_unused]] bool const changed = EffectiveRace(player) != race;
     StoreChoice(player, race);
     EnforceRacials(player);
+#ifdef TOFU_HAS_JOURNAL_ISLAND
+    if (changed)
+        Journal::Island::OnRacialSwap(player, false);
+#endif
 }
 
 std::vector<uint32> TofuRacials::RacialsFor(uint8 race, uint8 classId)
@@ -464,6 +474,9 @@ void TofuRacials::DoStatSwap(Player* player, uint8 race, int32 goldCost)
         }
 
         player->UpdateAllStats();
+#ifdef TOFU_HAS_JOURNAL_ISLAND
+        Journal::Island::OnRacialSwap(player, true);
+#endif
     }
 
     player->CastSpell(player, SPELL_VISUAL_LEVEL_UP, true);
